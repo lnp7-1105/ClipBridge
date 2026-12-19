@@ -16,11 +16,11 @@ git bundle create dist/ClipBridge-1.1.bundle refs/heads/main refs/heads/dev/rust
 git bundle verify dist/ClipBridge-1.1.bundle
 git archive --format=zip --output=dist/ClipBridge-Source-1.1.zip HEAD
 git log --format='%H %s' HEAD >dist/COMMITS.txt
-cp shortcuts/dist/*-unsigned.shortcut dist/
+cp shortcuts/dist/剪桥临传1.1{,-unsigned}.shortcut dist/
 cp rust-client/{README.md,验证与交接.md} dist/
 cp shortcuts/v11.md dist/iPhone.md
 (cd dist
-sha256sum ClipBridge-1.1-x64.exe ClipBridge-Server-1.1.tar.gz ClipBridge-1.1.bundle ClipBridge-Source-1.1.zip 剪桥临传1.1-unsigned.shortcut COMMITS.txt README.md 验证与交接.md iPhone.md > SHA256SUMS
+sha256sum ClipBridge-1.1-x64.exe ClipBridge-Server-1.1.tar.gz ClipBridge-1.1.bundle ClipBridge-Source-1.1.zip 剪桥临传1.1.shortcut 剪桥临传1.1-unsigned.shortcut COMMITS.txt README.md 验证与交接.md iPhone.md > SHA256SUMS
 python3 - <<'PY'
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED

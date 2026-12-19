@@ -2,7 +2,7 @@
 
 [v1.0.0 版本清单与恢复说明](RESTORE.md) · [旧版安装包与计时测试](archive/)
 
-[1.1 Windows Rust 候选版安装与回滚](rust-client/README.md) · [测试报告与真机清单](rust-client/验证与交接.md)。线上未切换，以下为稳定版说明。
+[1.1 Windows Rust 候选版安装与回滚](rust-client/README.md) · [测试报告与真机清单](rust-client/验证与交接.md)。HK OPT 已升级常驻服务，iPhone 可直接导入[剪桥临传 1.1 签名版](shortcuts/dist/剪桥临传1.1.shortcut)。以下为旧版说明。
 
 当前使用 [Windows 与 iPhone 五分钟临传](五分钟临传.md)。其他平台见[产品待办](产品约定.md)。中转服务在处理时能看到正文，联调时请避免私人内容。
 
