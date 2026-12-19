@@ -145,7 +145,9 @@ export function residentSession(now, shortText) {
       return { published }
     }
     if (!exact(body, 'epoch', 'id') || !Number.isSafeInteger(body.id) || body.id <= 0) return
-    if (path === '/pilot/v3/receive' && state().id === body.id && (windows.pending || windows.possible.size < 64)) {
+    const automatic = path === '/pilot/v3/auto-receive'
+    if (automatic && state().conflict) return
+    if ((automatic || path === '/pilot/v3/receive') && state().id === body.id && (windows.pending || windows.possible.size < 64)) {
       const text = offer(windows)
       const remainingMs = windows.pending.at + ttl - now()
       if (remainingMs > 0) return { id: body.id, text, remainingMs }

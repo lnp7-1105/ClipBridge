@@ -667,8 +667,10 @@ if (process.env.CLIPBRIDGE_TEXT_E2E === '1') {
     const b = '🌉'.repeat(1000)
     const encode = value => Buffer.from(value).toString('base64') + '\n'
     const run = async pc => {
-      const child = pc
-        ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'windows-app/TextContract.ps1'], { windowsHide: true })
+      const child = process.env.CLIPBRIDGE_MONO_CONTRACT
+        ? pc ? spawn(process.env.MONO, [process.env.CLIPBRIDGE_MONO_CONTRACT, join(process.cwd(), 'ClipBridge-Text.exe')])
+          : spawn('python3', ['-u', 'shortcuts/test_text_workflow.py', '--contract'])
+        : pc ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', 'windows-app/TextContract.ps1'], { windowsHide: true })
         : spawn('py', ['-X', 'utf8', '-u', 'shortcuts/test_text_workflow.py', '--contract'], { windowsHide: true })
       const exit = once(child, 'close')
       child.stderr.resume()
@@ -1020,6 +1022,7 @@ test('Resident v3: authenticated wake, send never consumes, retry and ACK are id
   assert.deepEqual((await pc('send', body)).json(), { published: true })
   assert.equal((await pc('send', { ...body, text: 'different' })).status, 400)
   assert.deepEqual((await pc('state')).json(), { ...target, conflict: true })
+  assert.equal((await pc('auto-receive', target)).status, 400)
   assert.equal((await pc('receive', target)).json().text, 'from phone')
   const next = (await pc('ready', { epoch })).json()
   await pc('send', { ...next, epoch, text: 'newest' })
@@ -1058,3 +1061,32 @@ test('Resident v3: ambiguous phone text held, implicit and explicit ACK, reset c
   assert.equal((await pc('ready', { epoch })).status, 400)
   assert.equal((await pc('state')).json().id, 0)
 })
+
+if (process.env.CLIPBRIDGE_RUST_E2E === '1') {
+  test('Rust client over private pipes and verified loopback HTTPS: lose send and ACK', options, async t => {
+    const env = await textFixture(t, 'resident')
+    const child = spawn('rust-client/target/debug/examples/contract', [], { stdio: ['pipe','pipe','ignore'] })
+    const exit = once(child, 'close')
+    t.after(() => { if (child.exitCode === null) child.kill() })
+    const routes = ['state','ready','send','send','wait','auto-receive','ack','ack','state']
+    let calls = 0, done = false
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line === 'ok') { done = true; continue }
+      const split = line.indexOf(' ')
+      const route = line.slice(0, split)
+      assert.equal(route, 'v3/' + routes[calls++])
+      const result = env.mobile('/pilot/' + route, JSON.parse(line.slice(split + 1)), env.windows)
+      if (route === 'v3/wait') {
+        const received = await env.sendText(env.phone)
+        assert.ok(received.json().text === '来自电脑的测试')
+        assert.ok((await received.ack()).ok)
+        assert.ok((await env.sendText(env.phone, '来自手机的测试')).json().published)
+      }
+      const res = await result
+      assert.equal(res.status, 200)
+      child.stdin.write(([3,7].includes(calls) ? 'lost' : res.text()) + '\n')
+    }
+    assert.equal((await exit)[0], 0)
+    assert.ok(done && calls === routes.length)
+  })
+}
