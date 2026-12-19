@@ -1,0 +1,7 @@
+const choice = chooseFromList(labels,"剪桥历史 · 仅回取到本机")
+if !choice { stop() }
+const versions = getDictionary(mapping)
+const selected = getValue(versions,"{choice}")
+const version = getNumbers(selected)
+if !version { stop() }
+const incoming = jsonRequest("https://cb.381617.xyz:8443/pilot/recall","POST",{"version":"{version}"},{"Authorization":"Bearer {secret}","Content-Type":"application/json"})

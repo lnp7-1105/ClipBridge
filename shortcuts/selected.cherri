@@ -1,0 +1,6 @@
+const expected = matchText('CB-[ABC]\z',"{choice}",true)
+if !expected { stop() }
+if expected.text != sample.text {
+    show("历史记录已变化，请重新打开列表。")
+    stop()
+}

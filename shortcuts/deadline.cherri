@@ -1,0 +1,15 @@
+#include 'actions/math'
+const limit = getValue(reply,"remainingMs")
+const remaining = getNumbers(limit)
+if !remaining { stop() }
+if remaining > 30000 { stop() }
+if remaining < 1000 { stop() }
+const duration = remaining / 1000
+const whole = floor(duration)
+const deadline = adjustDate(started,"Add",qty(whole,"sec"))
+const ended = currentDate()
+if ended < started { stop() }
+if ended < deadline {
+    setClipboard(sample,true)
+}
+stop()

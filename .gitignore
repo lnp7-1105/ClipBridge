@@ -1,0 +1,13 @@
+/pilot-private/
+/.pilot-ops/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.access
+*.key
+*.pem
+*.pfx
+*.p12
+*.log
+*.bundle

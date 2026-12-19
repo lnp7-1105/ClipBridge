@@ -1,0 +1,3 @@
+const latest = getClipboard()
+const current = getText(latest)
+if current != before { stop() }

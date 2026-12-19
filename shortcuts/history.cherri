@@ -1,0 +1,14 @@
+const emptyObject = text('{}')
+const response = fileRequest("https://cb.381617.xyz:8443/pilot/history","POST",emptyObject,{"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+const listing = getDictionary(response)
+const problem = getValue(listing,"error")
+if problem {
+    show("查询被拒绝。请核对第一步的授权文件和联调时间。")
+    stop()
+}
+const mapping = getValue(listing,"versions")
+const labels = getValue(listing,"labels")
+if !labels {
+    show("剪桥已连接。本次会话还没有历史，请先在电脑上交换一条样例。")
+    stop()
+}

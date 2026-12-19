@@ -1,0 +1,18 @@
+const limit = getValue(reply,"remainingMs")
+const remaining = getNumbers(limit)
+if !remaining { stop() }
+if remaining > 30000 { stop() }
+const ended = currentDate()
+const elapsed = rawAction("is.workflow.actions.gettimebetweendates",{
+    "WFTimeUntilFromDate": started,
+    "WFInput": ended,
+    "WFTimeUntilUnit": "Seconds"
+})
+const seconds = getNumbers(elapsed)
+if !seconds { stop() }
+if seconds < 0 { stop() }
+const rounded = seconds + 1
+const spent = rounded * 1000
+const budget = remaining - spent
+if !budget { stop() }
+if budget <= 0 { stop() }

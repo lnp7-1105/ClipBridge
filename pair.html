@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>剪桥 · 配对 iPhone</title>
+<style nonce="NONCE">
+*{box-sizing:border-box}
+body{margin:0;background:#edf4f3;color:#163a38;font:16px/1.55 system-ui,sans-serif}
+main{margin:8vh auto 0;width:min(92%,410px);padding:28px;background:white;border-radius:22px;box-shadow:0 12px 42px #153a3812}
+small{color:#087365;font-weight:650;letter-spacing:.06em}
+h1{font-size:26px;line-height:1.3;margin:14px 0}
+p{color:#476260;margin:12px 0 20px}
+input,button{display:block;width:100%;min-height:54px;border-radius:12px;font:inherit;text-align:center;margin-top:10px}
+input{border:1px solid #8baaa6;letter-spacing:.24em;font-size:22px}
+button{border:0;background:#08695d;color:white;font-weight:650;cursor:pointer}
+:focus-visible{outline:3px solid #bc6a15;outline-offset:3px}
+button:disabled{background:#586f6d}
+#status{margin:18px 0 0;font-size:14px}
+</style>
+<main>
+<small>剪桥　/　Windows → iPhone</small>
+<h1>配对这台 iPhone</h1>
+<p>仅连接你自己的电脑。确认 Safari 下载位置为「我的 iPhone」，以免授权文件同步到云盘。</p>
+<form method="post" action="/pilot/pair/redeem" autocomplete="off" hidden>
+<input type="hidden" name="ticket">
+<label>电脑窗口中的 6 位确认码
+<input name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off"></label>
+<button>确认配对并下载授权</button>
+</form>
+<p id="status" role="status">请用相机扫描电脑上的新二维码。</p>
+</main>
+<script nonce="NONCE">
+'use strict'
+const ticket = location.hash.slice(1)
+history.replaceState(null, '', '/pilot/pair')
+const form = document.querySelector('form')
+const statusLine = document.querySelector('#status')
+if (/^[A-Za-z0-9_-]{32}$/.test(ticket)) {
+  form.hidden = false
+  statusLine.textContent = '配对成功后，之前的手机授权将失效。'
+  form.onsubmit = () => {
+    form.elements.ticket.value = ticket
+    form.querySelector('button').disabled = true
+    statusLine.textContent = '请在下载项中确认 iphone.access 已保存。没有收到文件时请重新配对。'
+  }
+}
+</script>
+</html>

@@ -1,0 +1,10 @@
+const reply = getDictionary(incoming)
+const error = getValue(reply,"error")
+if error {
+    show("请求未完成。请检查授权和会话时间，重新打开历史列表。")
+    stop()
+}
+const sample = getValue(reply,"sample")
+if !sample { stop() }
+const allowed = matchText('\ACB-[ABC]\z',"{sample}",true)
+if !allowed { stop() }

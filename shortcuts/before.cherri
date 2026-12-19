@@ -1,0 +1,9 @@
+const original = getClipboard()
+const n = count(original)
+if n != 1 { stop() }
+const before = getText(original)
+const valid = matchText('\ACB-[ABC]\z',before,true)
+if !valid {
+    show("为保护你的剪贴板，请先复制 CB-A、CB-B 或 CB-C。")
+    stop()
+}

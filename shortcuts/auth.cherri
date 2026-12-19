@@ -1,0 +1,12 @@
+#include 'actions/documents'
+#include 'actions/sharing'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/calendar'
+const authfile = selectFile()
+const secret = getText(authfile)
+const checked = matchText('\A[a-f0-9]{64}\z',secret,true)
+if !checked {
+    show("请在第一步选择「我的 iPhone」中最新下载的 iphone.access。不要选择电脑指纹。")
+    stop()
+}

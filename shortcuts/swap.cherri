@@ -1,0 +1,5 @@
+@outbound = "CB-C"
+if before == "CB-A" { @outbound = "CB-A" }
+if before == "CB-B" { @outbound = "CB-B" }
+const started = currentDate()
+const incoming = jsonRequest("https://cb.381617.xyz:8443/pilot/swap","POST",{"sample":"{@outbound}"},{"Authorization":"Bearer {secret}","Content-Type":"application/json"})
