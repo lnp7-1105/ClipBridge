@@ -9,10 +9,15 @@ pub fn short(s: &str) -> bool {
     !s.is_empty() && !s.contains('\0') && s.chars().count() <= 1000
 }
 
+pub fn changed_while_paused(before: u32, after: u32) -> bool {
+    before == 0 || after == 0 || before != after
+}
+
 // Positive grammar: short prose words and CJK, not arbitrary printable strings.
 // Mixed-case opaque strings, numbers, URLs and code require manual intent.
 pub fn ordinary(s: &str) -> bool {
-    if !short(s) {
+    if !short(s) || s.contains('.') || [12, 15, 18, 21, 24].contains(&s.split_whitespace().count())
+    {
         return false;
     }
     let lower = s.to_lowercase();
@@ -37,7 +42,7 @@ pub fn ordinary(s: &str) -> bool {
         "verification",
         "wallet",
         "confidential",
-        "密码",
+        "密语",
         "口令",
         "密钥",
         "私钥",
@@ -79,7 +84,7 @@ pub fn ordinary(s: &str) -> bool {
                 han += 1;
                 true
             } else {
-                " \n\r\t，。！、？；,.?!".contains(ch)
+                " \n\r\t，。！、？；,?!".contains(ch)
             }
         })
         .filter(|s| !s.is_empty())
@@ -368,6 +373,8 @@ mod tests {
     }
     #[test]
     fn conservative_prose() {
+        assert!(!ordinary("internal.example.com"));
+        assert!(!ordinary(&"云 ".repeat(12)));
         for s in ["明天一起开会", "Hello world", "普通文本\r\n下一行"] {
             assert!(ordinary(s))
         }
@@ -394,6 +401,12 @@ mod tests {
         }
         assert!(short(&"🌉".repeat(1000)));
         assert!(!short(&"🌉".repeat(1001)));
+    }
+    #[test]
+    fn resume_requires_stable_revision() {
+        assert!(changed_while_paused(3, 4));
+        assert!(changed_while_paused(0, 0));
+        assert!(!changed_while_paused(3, 3));
     }
     #[test]
     fn expired_paused_or_unknown_never_upload() {

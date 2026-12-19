@@ -62,17 +62,17 @@ pub fn run(
     // Only the read-only wait can overlap a mutation. Do not open another wait
     // until the worker has processed the previous result.
     let (watch, requests) = mpsc::channel::<Option<State>>();
-    let (events, results) = mpsc::channel();
     let stream = Https(api.0.clone());
     thread::spawn(move || {
         for cursor in requests {
             let event = stream.state(cursor.as_ref());
-            if events.send(event).is_err() || wake.send(Command::Wake).is_err() {
+            if wake.send(Command::Wake(event)).is_err() {
                 break;
             }
         }
     });
     let mut waiting = false;
+    let mut ready = None;
     let mut cursor: Option<State> = None;
     let mut guard = DeliveryGuard::default();
     let mut pending: Option<(Upload, bool)> = None;
@@ -85,14 +85,14 @@ pub fn run(
     let mut protected = false;
     loop {
         let now = Instant::now();
-        if active && !paused() && !waiting && now >= next {
+        if active && !paused() && !waiting && ready.is_none() && now >= next {
             if watch.send(cursor.clone()).is_err() {
                 break;
             }
             waiting = true;
         }
         // A single command channel also receives wait completions (see below).
-        let delay = if active && !waiting {
+        let delay = if active && !waiting && (ready.is_none() || pending.is_none()) {
             next.saturating_duration_since(now)
         } else {
             Duration::from_secs(3600)
@@ -105,8 +105,10 @@ pub fn run(
         match rx.recv_timeout(delay) {
             Ok(Command::Pause(p)) => {
                 active = !p;
+                ready = None;
                 pending = None;
                 cursor = None;
+                protected |= clipbridge::changed_while_paused(baseline, b.sequence());
                 baseline = b.sequence();
                 next = Instant::now();
                 connection(if p { "已暂停" } else { "正在连接…" });
@@ -117,12 +119,12 @@ pub fn run(
                 });
                 continue;
             }
-            Ok(Command::Wake) => {
+            Ok(Command::Wake(event)) => {
+                waiting = false;
                 if !active || paused() {
-                    let _ = results.try_recv();
-                    waiting = false;
                     continue;
                 }
+                ready = Some(event);
             }
             Ok(Command::Pair) => {
                 match invite(&api) {
@@ -223,8 +225,7 @@ pub fn run(
                 continue;
             }
         }
-        if let Ok(result) = results.try_recv() {
-            waiting = false;
+        if let Some(result) = ready.take() {
             let result = result.and_then(|s| {
                 connection("已连接  ·  五分钟临传");
                 if s.id != 0 && cursor.as_ref() != Some(&s) {

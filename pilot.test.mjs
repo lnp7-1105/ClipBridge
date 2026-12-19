@@ -1090,3 +1090,25 @@ if (process.env.CLIPBRIDGE_RUST_E2E === '1') {
     assert.ok(done && calls === routes.length)
   })
 }
+
+if (process.env.CLIPBRIDGE_WAIT_TEST === '1') {
+  test('Resident idle HTTPS wait survives five-second socket timeout', {timeout:30000}, async t => {
+    const e = await textFixture(t,'resident')
+    const cursor = (await e.mobile('/pilot/v3/state',{},e.windows)).json()
+    const start = performance.now()
+    const response = await e.mobile('/pilot/v3/wait',cursor,e.windows)
+    assert.equal(response.status,200)
+    assert.deepEqual(response.json(),cursor)
+    assert.ok(performance.now()-start >= 19500)
+  })
+}
+
+test('Resident v3: changing phone input after a lost pull does not drop the delivery', options, async t => {
+  const e = await textFixture(t,'resident')
+  await e.sendText(e.windows,'desktop')
+  assert.equal((await e.sendText(e.phone)).json().text,'desktop')
+  const retry = await e.sendText(e.phone,'new phone text')
+  assert.equal(retry.json().text,'desktop')
+  assert.ok((await retry.ack()).ok)
+  assert.equal((await e.sendText(e.windows)).json().text,'new phone text')
+})

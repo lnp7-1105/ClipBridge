@@ -75,7 +75,6 @@ export function residentSession(now, shortText) {
     if (pull && !d.pending && d.possible.size >= 64) return
     if (!pull) {
       if (d.pending?.output === input) applied(d)
-      else if (published) d.pending = undefined
       confirm(d, input)
     }
     const text = offer(d, body.session)

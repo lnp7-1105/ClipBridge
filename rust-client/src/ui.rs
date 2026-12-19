@@ -1,7 +1,6 @@
 //! Win32 window and tray. Clipboard reads and network requests run off the UI thread.
 use std::sync::atomic::{AtomicBool, Ordering};
 pub static PAUSED: AtomicBool = AtomicBool::new(true);
-#[derive(Debug, Clone, Copy)]
 pub enum Command {
     Copy(u32),
     Pause(bool),
@@ -10,7 +9,7 @@ pub enum Command {
     Pull(u32),
     Pair,
     Revoke,
-    Wake,
+    Wake(Result<clipbridge::State, clipbridge::Error>),
 }
 
 #[derive(Clone)]

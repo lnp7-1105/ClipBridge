@@ -90,6 +90,10 @@ class V11Workflow(unittest.TestCase):
         calls, writes = self.run_flow([board("a" * 64)], [{"session": "b" * 32}])
         self.assertEqual(calls, [("ready", {})])
         self.assertFalse(writes)
+        for item in ("123456", "验证码", "b" * 64, "云 " * 12):
+            calls, writes = self.run_flow([board(item)], [{"session":"b"*32},{"text":""}])
+            self.assertEqual([route for route,_ in calls],["ready","pull"])
+            self.assertFalse(writes)
         for action in self.actions:
             if action["WFWorkflowActionIdentifier"].endswith("downloadurl"):
                 body = str(action["WFWorkflowActionParameters"].get("WFJSONValues", {}))

@@ -25,7 +25,7 @@ if n != 0 {
     const isText = matchText('(?i)\A(?:text|plain text|rich text|url|文本|纯文本|富文本|文字|純文字|格式化文字|多格式文本|链接|連結)\z',"{kind}",true)
     const before = getText(original)
     if before == secret { stop() }
-    const valid = matchText('\A[^\x00]{1,1000}\z',before,true)
+    const valid = matchText('(?is)\A(?!.*(?:password|secret|token|bearer|api[_ -]?key|private key|验证码|口令|密码|私钥|密钥|助记|恢复词|密碼|驗證|金鑰|[0-9]{4,}|[a-z0-9_-]{32,}))(?!\s*(?:\S+\s+){11,23}\S+\s*\z)[^\x00]{1,1000}\z',before,true)
     if n == 1 {
         if isText {
             if valid { @swapMode = true }
