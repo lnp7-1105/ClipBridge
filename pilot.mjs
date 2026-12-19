@@ -126,6 +126,7 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
   let session, journal = null
   function resetText() {
     journal = authJournal(start, now, duration)
+    session?.close?.()
     session = temporarySession(now, { resident })
   }
   if (temporary) resetText()
@@ -181,7 +182,8 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
           return finish(415)
       }
       // Escaped surrogate pairs can occupy 12 JSON bytes per Unicode scalar.
-      const limit = temporary && req.url === '/pilot/v2/swap' ? 16 * 1024 : 256
+      const limit = (temporary && req.url === '/pilot/v2/swap') ||
+        (resident && req.url === '/pilot/v3/send') ? 16 * 1024 : 256
       if (Number(req.headers['content-length']) > limit) return finish(413)
       const chunks = []
       let length = 0
@@ -236,6 +238,15 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
         try { devices.revoke() }
         finally { if (temporary) resetText() }
         return finish(200, { revoked: true })
+      }
+      if (resident && req.url.startsWith('/pilot/v3/')) {
+        if (role !== 'windows') return finish(403)
+        if (req.url === '/pilot/v3/wait') {
+          return session.wait(body, res, (status, result) => {
+            if (current !== journal) return finish(409)
+            finish(status, result)
+          })
+        }
       }
       const result = session.handle(role, req.url, body)
       if (!result) return finish(400)

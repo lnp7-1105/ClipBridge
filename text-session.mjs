@@ -2,6 +2,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { CloudLab } from './cloud.mjs'
 import { post } from './cloud-client.mjs'
+import { residentSession } from './resident.mjs'
 
 export function shortText(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 2000 &&
@@ -85,6 +86,7 @@ function device(send, grant, now, resident) {
 }
 
 export function temporarySession(now, { resident = false } = {}) {
+  if (resident) return residentSession(now, shortText)
   const cloud = new CloudLab({ now, temporaryOnly: true })
   const send = request => cloud.request(request)
   const owner = post(send, '/v1/register', { platform: 'Windows' })
