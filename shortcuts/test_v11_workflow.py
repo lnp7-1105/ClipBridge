@@ -1,0 +1,108 @@
+"""Synthetic action simulation for the compiled v1.1 Shortcut."""
+import copy
+import unittest
+from pathlib import Path
+
+try:
+    from .v11_workflow import board, check_v11, load, simulate
+except ImportError:
+    from v11_workflow import board, check_v11, load, simulate
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATE = ROOT / "shortcuts" / "dist" / "剪桥临传1.1-unsigned.shortcut"
+
+
+class V11Workflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.actions = load(TEMPLATE)
+
+    def run_flow(self, boards, responses):
+        calls = []
+
+        def send(route, body):
+            calls.append((route, body))
+            return responses[len(calls) - 1]
+
+        writes = simulate(self.actions, boards, send)
+        return calls, writes
+
+    def test_text_swap_rechecks_upload_and_write_then_ack(self):
+        text = "中文\n🙂"
+        calls, writes = self.run_flow(
+            [board(text), board(text), board(text)],
+            [{"session": "b" * 32}, {"text": "电脑文本"}, {"accepted": True}],
+        )
+        self.assertEqual(calls, [
+            ("ready", {}),
+            ("swap", {"session": "b" * 32, "text": text}),
+            ("ack", {"session": "b" * 32}),
+        ])
+        self.assertEqual(writes, ["电脑文本"])
+
+    def test_empty_clipboard_uses_pull_without_uploading_contents(self):
+        calls, writes = self.run_flow(
+            [[], []],
+            [{"session": "c" * 32}, {"text": "手机文本"}, {"accepted": True}],
+        )
+        self.assertEqual(calls, [
+            ("ready", {}),
+            ("pull", {"session": "c" * 32}),
+            ("ack", {"session": "c" * 32}),
+        ])
+        self.assertEqual(writes, ["手机文本"])
+
+    def test_non_text_clipboard_uses_pull(self):
+        image = board("opaque", "图像")
+        calls, writes = self.run_flow(
+            [image, image],
+            [{"session": "d" * 32}, {"text": "手机文本"}, {"accepted": True}],
+        )
+        self.assertEqual([route for route, _ in calls], ["ready", "pull", "ack"])
+        self.assertEqual(writes, ["手机文本"])
+
+    def test_changed_clipboard_before_send_or_write_fails_closed(self):
+        calls, writes = self.run_flow(
+            [board("old"), board("new")],
+            [{"session": "e" * 32}],
+        )
+        self.assertEqual([route for route, _ in calls], ["ready"])
+        self.assertEqual(writes, [])
+
+        calls, writes = self.run_flow(
+            [[], board("new")],
+            [{"session": "f" * 32}, {"text": "remote"}],
+        )
+        self.assertEqual([route for route, _ in calls], ["ready", "pull"])
+        self.assertEqual(writes, [])
+
+    def test_invalid_ready_and_reply_do_not_write(self):
+        for boards, responses in [
+            ([board("x")], [{"error": "rejected"}]),
+            ([board("x"), board("x"), board("x")], [{"session": "a" * 32}, {}]),
+            ([[], []], [{"session": "a" * 32}, {"text": ""}]),
+        ]:
+            calls, writes = self.run_flow(boards, responses)
+            self.assertEqual(writes, [])
+            self.assertIn(calls[0][0], {"ready"})
+
+    def test_body_never_contains_credential(self):
+        calls, writes = self.run_flow([board("a" * 64)], [{"session": "b" * 32}])
+        self.assertEqual(calls, [("ready", {})])
+        self.assertFalse(writes)
+        for action in self.actions:
+            if action["WFWorkflowActionIdentifier"].endswith("downloadurl"):
+                body = str(action["WFWorkflowActionParameters"].get("WFJSONValues", {}))
+                self.assertNotIn("secret", body)
+
+    def test_contract_rejects_ack_before_local_write(self):
+        actions = copy.deepcopy(self.actions)
+        writes = [i for i, a in enumerate(actions)
+                  if a["WFWorkflowActionIdentifier"].endswith("setclipboard")]
+        actions[writes[0] + 1], actions[writes[0]] = actions[writes[0]], actions[writes[0] + 1]
+        with self.assertRaises(AssertionError):
+            check_v11(actions)
+
+
+if __name__ == "__main__":
+    unittest.main()

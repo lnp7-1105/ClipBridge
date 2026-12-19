@@ -1,0 +1,101 @@
+#include 'actions/documents'
+#include 'actions/sharing'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/crypto'
+
+// v1.1 uses one imported iphone.access file and never puts its contents in a body.
+const authfile = selectFile()
+const secret = getText(authfile)
+const checked = matchText('\A[a-f0-9]{64}\z',secret,true)
+if !checked { stop() }
+
+const original = getClipboard()
+const n = count(original)
+const hello = jsonRequest("https://cb.381617.xyz:8443/pilot/v2/ready","POST",{},
+    {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+const ready = getDictionary(hello)
+const session = getValue(ready,"session")
+const supported = matchText('\A[a-f0-9]{32}\z',"{session}",true)
+if !supported { stop() }
+
+@swapMode = false
+if n != 0 {
+    const kind = rawAction("is.workflow.actions.getitemtype", {"WFInput":original})
+    const isText = matchText('(?i)\A(?:text|plain text|rich text|url|文本|纯文本|富文本|文字|純文字|格式化文字|多格式文本|链接|連結)\z',"{kind}",true)
+    const before = getText(original)
+    if before == secret { stop() }
+    const valid = matchText('\A[^\x00]{1,1000}\z',before,true)
+    if n == 1 {
+        if isText {
+            if valid { @swapMode = true }
+        }
+    }
+}
+
+if @swapMode == 1 {
+    // Recheck the source immediately before uploading it.
+    const initialHash = hash(before,"SHA256")
+    const prepared = getClipboard()
+    const nPrepared = count(prepared)
+    if nPrepared != 1 { stop() }
+    const preparedKind = rawAction("is.workflow.actions.getitemtype",{"WFInput":prepared})
+    if preparedKind.text != kind.text { stop() }
+    const preparedText = getText(prepared)
+    const preparedHash = hash(preparedText,"SHA256")
+    if initialHash != preparedHash { stop() }
+
+    const incomingSwap = jsonRequest("https://cb.381617.xyz:8443/pilot/v2/swap","POST",
+        {"session":"{session}","text":"{before}"},
+        {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+    const replySwap = getDictionary(incomingSwap)
+    const errorSwap = getValue(replySwap,"error")
+    if errorSwap { stop() }
+    const valueSwap = getValue(replySwap,"text")
+    const receivedSwap = getText(valueSwap)
+    const allowedSwap = matchText('\A[^\x00]{1,1000}\z',receivedSwap,true)
+    if !allowedSwap { stop() }
+
+    // Never overwrite a copy made while the request was in flight.
+    const latest = getClipboard()
+    const nLatest = count(latest)
+    if nLatest != 1 { stop() }
+    const latestKind = rawAction("is.workflow.actions.getitemtype",{"WFInput":latest})
+    if latestKind.text != kind.text { stop() }
+    const current = getText(latest)
+    const currentHash = hash(current,"SHA256")
+    if initialHash != currentHash { stop() }
+    setClipboard(receivedSwap,true)
+    const acknowledged = jsonRequest("https://cb.381617.xyz:8443/pilot/v2/ack","POST",
+        {"session":"{session}"},
+        {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+} else {
+    // Empty and non-text input never enters a request body. The service protects
+    // Windows from replacing a newer value when no original copy time is known.
+    const incomingPull = jsonRequest("https://cb.381617.xyz:8443/pilot/v2/pull","POST",
+        {"session":"{session}"},
+        {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+    const replyPull = getDictionary(incomingPull)
+    const errorPull = getValue(replyPull,"error")
+    if errorPull { stop() }
+    const valuePull = getValue(replyPull,"text")
+    const receivedPull = getText(valuePull)
+    const allowedPull = matchText('\A[^\x00]{1,1000}\z',receivedPull,true)
+    if !allowedPull { stop() }
+
+    // Preserve the original count, item kind, and text representation while waiting.
+    const latestPull = getClipboard()
+    const nLatestPull = count(latestPull)
+    if nLatestPull != n { stop() }
+    if n != 0 {
+        const latestKindPull = rawAction("is.workflow.actions.getitemtype",{"WFInput":latestPull})
+        if latestKindPull.text != kind.text { stop() }
+        const currentPull = getText(latestPull)
+        if currentPull != before { stop() }
+    }
+    setClipboard(receivedPull,true)
+    const acknowledgedPull = jsonRequest("https://cb.381617.xyz:8443/pilot/v2/ack","POST",
+        {"session":"{session}"},
+        {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+}
+stop()

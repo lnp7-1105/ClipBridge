@@ -8,6 +8,7 @@ import sys
 import uuid
 from date_fields import date_fields
 from text_workflow import check_text
+from v11_workflow import prepare as prepare_v11
 
 src = Path(__file__).resolve().parent
 work = src.parent / '.pilot-ops' / 'shortcuts'
@@ -22,6 +23,8 @@ elif sys.argv[1:] == ['--lite']:
     specs = [('lite','剪桥临传精简版','lite',['v2/ready','v2/swap'])]
 elif sys.argv[1:] == ['--text']:
     specs = [('text','剪桥临传','text',['v2/ready','v2/swap'])]
+elif sys.argv[1:] == ['--v11']:
+    specs = [('v11','剪桥临传 1.1','v11',['v2/ready','v2/swap','v2/pull','v2/ack'])]
 elif sys.argv[1:] == ['--deadline']:
     specs = [('deadline','剪桥交换限时版','auth before swap receive recheck deadline',['swap'])]
 elif sys.argv[1:]:
@@ -32,6 +35,13 @@ for key, name, parts, paths in specs:
     compiler = work / ('cherri.exe' if sys.platform=='win32' else 'cherri')
     subprocess.run([compiler, key+'.cherri', '--no-toolkit', '--skip-sign', '--derive-uuids'], cwd=work,check=True)
     wf = plistlib.loads((work / (key + '_unsigned.shortcut')).read_bytes())
+    if key == 'v11':
+        wf = prepare_v11(wf)
+        destination = src / 'dist' / '剪桥临传1.1-unsigned.shortcut'
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(plistlib.dumps(wf, fmt=plistlib.FMT_BINARY))
+        print(name, len(wf['WFWorkflowActions']), 'actions, v2 ready/swap/pull/ack contract verified')
+        continue
     wf['WFWorkflowName'] = name
     wf['WFWorkflowTypes'] = []
     wf['WFWorkflowClientVersion'] = '5037.0.17'
