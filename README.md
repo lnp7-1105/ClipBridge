@@ -1,5 +1,7 @@
 # 剪桥 ClipBridge · 剪贴板交换实验
 
+[v1.0.0 版本清单与恢复说明](RESTORE.md) · [旧版安装包与计时测试](archive/)
+
 当前使用 [Windows 与 iPhone 五分钟临传](五分钟临传.md)。其他平台见[产品待办](产品约定.md)。中转服务在处理时能看到正文，联调时请避免私人内容。
 
 ## 五分钟临传
@@ -14,7 +16,7 @@
 
 每条 1 至 1000 个 Unicode 码点，只在内存中加密暂存。常驻和限时临传均关闭历史与回取。启动入口默认只绑定回环，外部部署依赖现有网络隔离、端口放行和服务管理配置。旧 `start-text` 与固定样例 `start` 仍限 20 分钟。各模式互斥，客户端不自动回退。
 
-[常驻服务端离线包](ClipBridge-Resident-Server.tar.gz) 包含 9 个运行文件和 `SHA256SUMS`，不含配对、凭据、证书或系统配置。部署前在独立目录核对清单，保留旧程序及服务和防火墙配置供回滚。原[限时服务端包](ClipBridge-Text-Server.tar.gz)不支持常驻入口。切勿用旧归档覆盖配对状态。
+[常驻服务端离线包](ClipBridge-Resident-Server.tar.gz) 包含 9 个运行文件和 `SHA256SUMS`，不含配对、凭据、证书或系统配置。部署前在独立目录核对清单，保留旧程序及服务和防火墙配置供回滚。原[限时服务端包](archive/ClipBridge-Text-Server.tar.gz)不支持常驻入口。切勿用旧归档覆盖配对状态。
 
 | 新版 POST 接口 | 契约 |
 |---|---|
@@ -22,7 +24,7 @@
 | `/pilot/v2/swap` | 使用许可提交一条新文本，返回对端有效内容或空字符串。 |
 | `/pilot/v2/pull` | 只提交许可，不发送剪贴板。 |
 | `/pilot/v2/ack` | Windows 在写入完成后用同一许可确认本次收取。iPhone 下次提交已收内容时隐式确认。 |
-| `/pilot/v2/diagnostics` | 常驻版和[临时诊断包](ClipBridge-Text-Auth-Server.tar.gz)提供。Windows 鉴权后附加请求头 `X-ClipBridge-Diagnostics: auth-v1`，提交空 JSON 对象。只读，独立限流每分钟 30 次。 |
+| `/pilot/v2/diagnostics` | 常驻版和[临时诊断包](archive/ClipBridge-Text-Auth-Server.tar.gz)提供。Windows 鉴权后附加请求头 `X-ClipBridge-Diagnostics: auth-v1`，提交空 JSON 对象。只读，独立限流每分钟 30 次。 |
 
 失联重试复用原操作，服务端只在原回复尚未过期时重发。每台设备用会话内随机密钥生成候选内容摘要，连续空拉取不清除未确认的摘要。确认写入或提交新的原文后缩小候选范围。重新配对、撤销、退出均丢弃当次临传状态。
 
