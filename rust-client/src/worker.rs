@@ -156,7 +156,6 @@ pub fn run(
                 if matches!(cmd, Command::Copy(_)) && guard.own == Some(seq) {
                     continue;
                 }
-                protected = true;
                 if matches!(cmd, Command::Pull(_)) {
                     pending = None;
                     match pull(&b, &api, &mut guard, seq) {
@@ -170,6 +169,7 @@ pub fn run(
                         Err(e) => status(e.message()),
                     }
                 } else {
+                    protected = true;
                     let auto = matches!(cmd, Command::Copy(_));
                     pending = Some((
                         Upload::new(seq, auto, cursor.as_ref().map(|s| s.epoch.clone())),

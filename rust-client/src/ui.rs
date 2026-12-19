@@ -152,13 +152,13 @@ mod win32 {
                 return;
             }
             let tray = add_tray(hwnd);
-            register_hotkeys(hwnd);
             start(
                 hwnd as isize,
                 command_rx,
                 worker_notice_tx,
                 state.command_tx.clone(),
             );
+            register_hotkeys(hwnd);
             if !tray || !std::env::args_os().any(|a| a == "--tray") {
                 ShowWindow(hwnd, SW_SHOW);
             }
