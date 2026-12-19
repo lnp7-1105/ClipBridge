@@ -1041,7 +1041,7 @@ test('Resident v3: authenticated wake, send never consumes, retry and ACK are id
   assert.equal((await pc('send', body)).status, 400)
 })
 
-test('Resident v3: ambiguous phone text held, implicit and explicit ACK, reset cancels wait', options, async t => {
+test('Resident v3: an explicit phone swap is automatically receivable, ACK and reset work', options, async t => {
   const e = await textFixture(t, 'resident')
   const pc = (action, body = {}) => e.mobile('/pilot/v3/' + action, body, e.windows)
   const { epoch } = (await pc('state')).json()
@@ -1049,17 +1049,62 @@ test('Resident v3: ambiguous phone text held, implicit and explicit ACK, reset c
   await pc('send', { epoch, session, text: 'new local' })
   const reply = await e.sendText(e.phone, 'old mobile')
   assert.equal(reply.json().text, 'new local')
+  assert.ok((await reply.ack()).ok)
   assert.equal((await e.sendText(e.phone, 'new local')).json().published, false)
-  const held = (await pc('state')).json()
-  assert.equal(held.conflict, true)
-  const standby = pc('wait', held)
+  const incoming = (await pc('state')).json()
+  assert.equal(incoming.conflict, false)
+  assert.ok(incoming.id > 0)
+  const target = { epoch, id: incoming.id }
+  const received = await pc('auto-receive', target)
+  assert.equal(received.status, 200)
+  assert.equal(received.json().text, 'old mobile')
+  assert.equal((await pc('ack', target)).json().accepted, true)
+  assert.equal((await pc('state')).json().id, 0)
+  const idle = (await pc('state')).json()
+  const standby = pc('wait', idle)
   await new Promise(resolve => setTimeout(resolve, 50))
   await e.admin('revoke')
   const stopped = await standby
   assert.ok(stopped.status === 409 || stopped.json().epoch !== epoch)
-  assert.equal((await pc('receive', { epoch, id: held.id })).status, 400)
+  assert.equal((await pc('receive', target)).status, 400)
   assert.equal((await pc('ready', { epoch })).status, 400)
   assert.equal((await pc('state')).json().id, 0)
+})
+
+test('Resident v3: desktop text published after phone shortcut starts stays protected', options, async t => {
+  const e = await textFixture(t, 'resident')
+  const pc = (action, body = {}) => e.mobile('/pilot/v3/' + action, body, e.windows)
+  const { epoch } = (await pc('state')).json()
+  const phoneSession = (await e.mobile('/pilot/v2/ready', {}, e.phone)).json().session
+  const desktopSession = (await pc('ready', { epoch })).json().session
+  await pc('send', { epoch, session: desktopSession, text: 'newest desktop' })
+  const reply = await e.mobile('/pilot/v2/swap', {
+    session: phoneSession, text: 'phone text'
+  }, e.phone)
+  assert.equal(reply.json().text, 'newest desktop')
+  const incoming = (await pc('state')).json()
+  assert.equal(incoming.conflict, true)
+  assert.equal((await pc('auto-receive', { epoch, id: incoming.id })).status, 400)
+  assert.equal((await pc('receive', { epoch, id: incoming.id })).json().text, 'phone text')
+})
+
+test('Resident v3: a deduplicated desktop copy after phone ready still stays protected', options, async t => {
+  const e = await textFixture(t, 'resident')
+  const pc = (action, body = {}) => e.mobile('/pilot/v3/' + action, body, e.windows)
+  const { epoch } = (await pc('state')).json()
+  let session = (await pc('ready', { epoch })).json().session
+  await pc('send', { epoch, session, text: 'same desktop text' })
+  const delivered = await e.sendText(e.phone)
+  assert.equal(delivered.json().text, 'same desktop text')
+  assert.ok((await delivered.ack()).ok)
+
+  const phoneSession = (await e.mobile('/pilot/v2/ready', {}, e.phone)).json().session
+  session = (await pc('ready', { epoch })).json().session
+  assert.equal((await pc('send', { epoch, session, text: 'same desktop text' })).json().published, false)
+  await e.mobile('/pilot/v2/swap', { session: phoneSession, text: 'phone text' }, e.phone)
+  const incoming = (await pc('state')).json()
+  assert.equal(incoming.conflict, true)
+  assert.equal((await pc('auto-receive', { epoch, id: incoming.id })).status, 400)
 })
 
 if (process.env.CLIPBRIDGE_RUST_E2E === '1') {

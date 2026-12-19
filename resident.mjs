@@ -12,7 +12,7 @@ export function residentSession(now, shortText) {
   const epoch = randomUUID()
   const kms = new MemoryKms()
   const keys = kms.unlock({ id: epoch, wrapped: kms.issue(epoch) })
-  let version = 0, waiter
+  let version = 0, order = 0, waiter
   function endpoint() {
     const key = randomBytes(32)
     return { possible: new Set(), mark: s => createHmac('sha256', key).update(s).digest('hex') }
@@ -28,9 +28,10 @@ export function residentSession(now, shortText) {
   }
 
   function publish(dst, text, conflict) {
-    const row = keys.encrypt({ at: now(), version: ++version, source: epoch,
+    const row = keys.encrypt({ at: now(), version: ++version, order: ++order, source: epoch,
       platform: dst === windows ? 'iPhone' : 'Windows' }, text, false)
     dst.head = { ...row, conflict }
+    return row.version
   }
 
   function confirm(d, mark) {
@@ -56,7 +57,7 @@ export function residentSession(now, shortText) {
   }
 
   function ready(d) {
-    d.permit = { at: now(), session: ticket() }
+    d.permit = { at: now(), session: ticket(), order }
     return { session: d.permit.session }
   }
   function v2(d, path, body) {
@@ -69,6 +70,7 @@ export function residentSession(now, shortText) {
     if (body.session !== d.permit?.session) return
     const pull = path === '/pilot/v2/pull' && exact(body, 'session')
     if (!pull && !(path === '/pilot/v2/swap' && exact(body, 'text', 'session') && shortText(body.text))) return
+    const phoneStartedOrder = d.permit.order
     d.permit = undefined
     const input = pull ? undefined : d.mark(body.text)
     const published = !pull && !d.possible.has(input)
@@ -79,9 +81,14 @@ export function residentSession(now, shortText) {
     }
     const text = offer(d, body.session)
     if (published) {
-      // iOS has no original copy time. A simultaneous swap is ambiguous:
-      // leave its value available for explicit retrieval, never overwrite the PC.
-      publish(d === iphone ? windows : iphone, body.text, !!text)
+      // Protect Windows text published after the phone shortcut began. Earlier
+      // Windows text predates this explicit phone action, so the phone value
+      // can be received automatically.
+      const newestDesktopOrder = Math.max(
+        windows.pending?.order ?? 0, windows.head?.order ?? 0, windows.lastSend?.order ?? 0
+      )
+      publish(d === iphone ? windows : iphone, body.text,
+        d === iphone && newestDesktopOrder > phoneStartedOrder)
     }
     return { text, published }
   }
@@ -132,15 +139,18 @@ export function residentSession(now, shortText) {
       if (windows.permit?.session !== body.session) return
       windows.permit = undefined
       const published = !windows.possible.has(input)
+      let sentVersion = windows.lastSend?.version ?? 0
       if (published) {
-        publish(iphone, body.text, false)
+        sentVersion = publish(iphone, body.text, false)
         confirm(windows, input)
+      } else {
+        order++
       }
       // Neither the unread value nor a previous delivery is consumed.
       for (const row of [windows.pending, windows.head]) {
         if (row) row.conflict = true
       }
-      windows.lastSend = { session: body.session, input, published, at: now() }
+      windows.lastSend = { session: body.session, input, published, order, version: sentVersion, at: now() }
       return { published }
     }
     if (!exact(body, 'epoch', 'id') || !Number.isSafeInteger(body.id) || body.id <= 0) return
