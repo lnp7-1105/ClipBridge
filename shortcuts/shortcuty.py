@@ -1,14 +1,46 @@
 """Sign the two tested, unbound workflows with Shortcuty and compare their contents."""
 from email.parser import BytesParser
 from hashlib import sha256
+import json
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ('剪桥临传1.0', '剪桥历史1.0')
 URL = 'https://sign.shortcuty.app/api/v1/sign'
+ERROR_CODES = {
+    'missing_file', 'invalid_response_format', 'invalid_signing_mode', 'invalid_workflow',
+    'already_signed', 'invalid_minimum_client_version', 'unsupported_minimum_client_version',
+    'internal_error', 'signing_failed', 'invalid_signed_output', 'feature_unavailable',
+    'signer_unavailable', 'signing_queue_full', 'signer_timeout',
+}
+
+
+def rejection(status, headers, output):
+    # Logs are public. Never include arbitrary response fields, messages or bodies.
+    reason = {403: '请求被拒绝', 422: '工作流校验失败', 429: '请求被限流',
+              500: '服务内部错误', 502: '网关或签名失败', 503: '服务暂不可用',
+              504: '网关或签名超时'}.get(status, '签名请求未成功')
+    details = [f'Shortcuty HTTP {status}', reason]
+    mime = headers.get_content_type()
+    if mime == 'application/json' and output.is_file():
+        try:
+            payload = json.loads(output.read_bytes())
+        except (ValueError, RecursionError):
+            payload = None
+        error = payload.get('error') if isinstance(payload, dict) else None
+        code = error.get('code') if isinstance(error, dict) else None
+        if isinstance(code, str) and code in ERROR_CODES:
+            details.append(code)
+    elif mime == 'text/html':
+        details.append('返回 HTML 页面')
+    retry = headers.get('Retry-After', '')
+    if isinstance(retry, str) and re.fullmatch(r'[0-9]{1,9}', retry):
+        details.append(f'建议等待 {int(retry)} 秒再试')
+    return '，'.join(details)
 
 
 def upload(data):
@@ -16,16 +48,23 @@ def upload(data):
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / 'response'
         run = subprocess.run([
-            'curl', '-q', '--proto', '=https', '--max-time', '90', '--silent', '--show-error',
+            'curl', '-q', '--proto', '=https', '--max-time', '90', '--silent',
             '--max-filesize', '1048576', '--dump-header', '-', '--output', str(output),
             '--form', 'file=@-;filename=workflow.shortcut;type=application/octet-stream', URL,
-        ], input=data, stdout=subprocess.PIPE, check=True)
+        ], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if run.returncode:
+            raise ValueError(f'Shortcuty 传输失败，curl 退出码 {run.returncode}')
         # A proxy or HTTP 100 Continue may precede the final response.
         last = run.stdout.replace(b'\r\n', b'\n').strip().split(b'\n\n')[-1]
         status, _, fields = last.partition(b'\n')
-        if status.split()[1:2] != [b'200']:
-            raise ValueError('Shortcuty 未返回 HTTP 200，请检查服务状态或稍后再试')
-        return BytesParser().parsebytes(fields), output.read_bytes()
+        match = re.match(rb'HTTP/[0-9.]+ ([1-5][0-9]{2})(?: |$)', status)
+        if not match:
+            raise ValueError('无法解析 Shortcuty HTTP 状态行')
+        code = int(match[1])
+        headers = BytesParser().parsebytes(fields)
+        if code != 200:
+            raise ValueError(rejection(code, headers, output))
+        return headers, output.read_bytes()
 
 
 def verify(original, headers, signed):
@@ -73,6 +112,7 @@ def main():
         templates[name] = data
     outputs = {}
     for name, original in templates.items():
+        print('正在签名', name, flush=True)
         headers, signed = upload(original)
         verify(original, headers, signed)
         outputs[name] = signed
