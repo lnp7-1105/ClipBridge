@@ -1,0 +1,16 @@
+{
+	admin off
+}
+
+{$CLIPBRIDGE_DOMAIN} {
+	handle /pilot/* {
+		reverse_proxy 127.0.0.1:8443 {
+			transport http {
+				response_header_timeout 35s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

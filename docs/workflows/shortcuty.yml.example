@@ -1,0 +1,54 @@
+name: Sign iPhone shortcuts with Shortcuty
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Cherri and LZFSE
+        run: |
+          set -euo pipefail
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 \
+            https://github.com/electrikmilk/cherri/releases/download/v3.0.0/cherri_linux-x86_64.zip -o cherri.zip
+          echo '579af146b249740217b82dfcb27f6ed0248ec5ac768f123b922dca01e7cf665e  cherri.zip' | sha256sum -c -
+          mkdir -p .pilot-ops/shortcuts
+          unzip -p cherri.zip cherri > .pilot-ops/shortcuts/cherri
+          chmod 755 .pilot-ops/shortcuts/cherri
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 90 \
+            https://codeload.github.com/lzfse/lzfse/tar.gz/refs/tags/lzfse-1.0 -o lzfse.tar.gz
+          echo 'cf85f373f09e9177c0b21dbfbb427efaedc02d035d2aade65eb58a3cbf9ad267  lzfse.tar.gz' | sha256sum -c -
+          tar xzf lzfse.tar.gz
+          cc -O2 -DNDEBUG lzfse-lzfse-1.0/src/*.c -o .pilot-ops/shortcuts/lzfse
+          echo "$PWD/.pilot-ops/shortcuts" >> "$GITHUB_PATH"
+      - name: Build and check both unbound templates
+        run: |
+          set -euo pipefail
+          python3 shortcuts/build.py --v11
+          python3 shortcuts/build.py --history
+          python3 shortcuts/test_access.py
+          python3 shortcuts/test_v11_workflow.py
+          python3 shortcuts/test_history_workflow.py
+          python3 shortcuts/test_shortcuty.py
+      - name: Sign with Shortcuty and compare workflows
+        run: |
+          ulimit -v 524288
+          python3 shortcuts/shortcuty.py
+          cp LICENSE dist/shortcuty/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ClipBridge-iPhone-signed
+          path: |
+            dist/shortcuty/LICENSE
+            dist/shortcuty/剪桥临传1.0.shortcut
+            dist/shortcuty/剪桥历史1.0.shortcut
+          if-no-files-found: error
+          retention-days: 7

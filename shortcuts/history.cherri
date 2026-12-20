@@ -1,0 +1,67 @@
+#include 'actions/documents'
+#include 'actions/sharing'
+#include 'actions/web'
+#include 'actions/text'
+#include 'actions/crypto'
+
+#include 'access.cherri'
+
+const response = jsonRequest("{origin}/pilot/v3/history","POST",{},
+    {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+const listing = getDictionary(response)
+const problem = getValue(listing,"error")
+if problem {
+    show("历史查询失败。请检查授权文件和剪桥服务。")
+    stop()
+}
+const mapping = getValue(listing,"versions")
+const labels = getValue(listing,"labels")
+if !labels {
+    show("剪桥已连接，当前没有历史记录。")
+    stop()
+}
+
+const choice = chooseFromList(labels,"剪桥历史 · 回取到本机")
+if !choice { stop() }
+const versions = getDictionary(mapping)
+const selected = getValue(versions,"{choice}")
+const version = getNumbers(selected)
+if !version { stop() }
+
+// Capture the clipboard immediately before the recall request and compare it
+// again before writing. A copy made while the network request is in flight is
+// always preserved.
+const original = getClipboard()
+const n = count(original)
+if n > 1 { stop() }
+@kind = ""
+if n == 1 {
+    const originalKind = rawAction("is.workflow.actions.getitemtype",{"WFInput":original})
+    const isText = matchText('(?i)\A(?:text|plain text|rich text|url|文本|纯文本|富文本|文字|純文字|格式化文字|多格式文本|链接|連結)\z',"{originalKind}",true)
+    if !isText { stop() }
+    @kind = "{originalKind}"
+}
+const before = getText(original)
+const incoming = jsonRequest("{origin}/pilot/v3/recall","POST",
+    {"version":"{version}"},
+    {"Authorization":"Bearer {secret}","Content-Type":"application/json"})
+const reply = getDictionary(incoming)
+const error = getValue(reply,"error")
+if error { stop() }
+const returnedVersion = getNumbers(getValue(reply,"version"))
+if !returnedVersion { stop() }
+if returnedVersion != version { stop() }
+const text = getValue(reply,"text")
+const valid = matchText('\A[^\x00]{1,1000}\z',"{text}",true)
+if !valid { stop() }
+const latest = getClipboard()
+const nLatest = count(latest)
+if nLatest != n { stop() }
+if n != 0 {
+    const latestKind = rawAction("is.workflow.actions.getitemtype",{"WFInput":latest})
+    if latestKind.text != @kind { stop() }
+}
+const current = getText(latest)
+if current != before { stop() }
+setClipboard(text,true)
+stop()

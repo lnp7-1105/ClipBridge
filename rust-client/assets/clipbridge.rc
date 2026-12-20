@@ -1,0 +1,41 @@
+#include <windows.h>
+#pragma code_page(65001)
+
+101 ICON "assets/clipbridge.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "剪桥 ClipBridge"
+            VALUE "FileVersion", "1.0.0"
+            VALUE "ProductName", "ClipBridge"
+            VALUE "ProductVersion", "1.0.0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 ClipBridge contributors"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
+
+102 DIALOGEX 0, 0, 300, 176
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+CAPTION "剪桥 · 服务器设置"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "服务器地址", 1005, 0, 0, 0, 0, SS_OWNERDRAW
+    CONTROL "", 1001, "Edit", WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0
+    LTEXT "", 1002, 0, 0, 0, 0, SS_OWNERDRAW
+    LTEXT "", 1003, 0, 0, 0, 0, SS_OWNERDRAW
+    PUSHBUTTON "测试连接", 1004, 0, 0, 0, 0, BS_OWNERDRAW
+    PUSHBUTTON "取消", IDCANCEL, 0, 0, 0, 0, BS_OWNERDRAW
+    PUSHBUTTON "保存", IDOK, 0, 0, 0, 0, BS_OWNERDRAW
+END

@@ -1,0 +1,55 @@
+name: clipbridge
+services:
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      CLIPBRIDGE_DOMAIN: ${CLIPBRIDGE_DOMAIN:?Set CLIPBRIDGE_DOMAIN to your public DNS name}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - gateway_config:/config
+    security_opt: ["no-new-privileges:true"]
+  bridge:
+    image: node:24-alpine
+    user: node
+    restart: unless-stopped
+    # Only Caddy can reach this loopback listener inside the shared namespace.
+    network_mode: service:gateway
+    depends_on:
+      gateway:
+        condition: service_started
+        restart: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    working_dir: /srv
+    command: ["node", "pilot.mjs", "serve-proxy"]
+    environment:
+      CLIPBRIDGE_ORIGIN: https://${CLIPBRIDGE_DOMAIN:?Set CLIPBRIDGE_DOMAIN to your public DNS name}
+      STATE_DIRECTORY: /home/node/state
+    volumes:
+      - pairing:/home/node
+      - type: bind
+        source: ./windows.id
+        target: /srv/pilot-private/windows.id
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./pilot.mjs:/srv/pilot.mjs:ro
+      - ./cloud.mjs:/srv/cloud.mjs:ro
+      - ./text-session.mjs:/srv/text-session.mjs:ro
+      - ./resident.mjs:/srv/resident.mjs:ro
+      - ./pairing.mjs:/srv/pairing.mjs:ro
+      - ./pair.html:/srv/pair.html:ro
+      - ./cloud-keys.mjs:/srv/cloud-keys.mjs:ro
+      - ./cloud-client.mjs:/srv/cloud-client.mjs:ro
+      - ./relay.mjs:/srv/relay.mjs:ro
+      - ./history.mjs:/srv/history.mjs:ro
+volumes:
+  pairing:
+  certificates:
+  gateway_config:
