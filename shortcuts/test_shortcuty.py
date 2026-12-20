@@ -1,3 +1,4 @@
+from email import policy
 from email.message import Message
 from hashlib import sha256
 from pathlib import Path
@@ -62,8 +63,9 @@ class Signing(unittest.TestCase):
             self.assertNotIn('--location', args)
             self.assertNotIn('-L', args)
             Path(args[args.index('--output') + 1]).write_bytes(self.signed)
+            # HTTP keeps each digest on one line, unlike the default email policy.
             return subprocess.CompletedProcess(args, 0, b'HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\n' +
-                                               self.headers.as_bytes())
+                                               self.headers.as_bytes(policy=policy.HTTP))
 
         with patch.object(subprocess, 'run', fake):
             headers, result = shortcuty.upload(self.raw)
