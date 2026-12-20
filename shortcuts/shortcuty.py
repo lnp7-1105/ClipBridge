@@ -74,6 +74,10 @@ def verify(original, headers, signed):
             or headers.get('X-Shortcut-Input-SHA256') != sha256(original).hexdigest()
             or headers.get('X-Shortcut-Signed-SHA256') != sha256(signed).hexdigest()):
         raise ValueError('Shortcuty 签名模式或文件摘要不一致')
+    verify_payload(original, signed)
+
+
+def verify_payload(original, signed):
     # Compare the workflow payload. Apple signature validation still requires iOS.
     if not signed.startswith(b'AEA1') or not signed.endswith(b'bvx$') or signed.count(b'bvx2') != 1:
         raise ValueError('不支持的签名容器')

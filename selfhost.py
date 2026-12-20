@@ -13,7 +13,8 @@ PHONE = """README.md v11.md build.py access.cherri phone_workflow.py v11.cherri 
 test_access.py test_v11_workflow.py history.cherri history_workflow.py
 test_history_workflow.py sign.sh shortcuty.py test_shortcuty.py hubsign.mjs hubsign.test.mjs""".split()
 SOURCE = (SERVER + ['rust-client/' + f for f in RUST] + ['shortcuts/' + f for f in PHONE]
-          + ['selfhost.py', 'test_selfhost.py', 'selfhost.test.mjs', 'SELFHOST.md', '.gitignore',
+          + ['selfhost.py', 'test_selfhost.py', 'iphone_release.py', 'test_iphone_release.py',
+             'selfhost.test.mjs', 'SELFHOST.md', '.gitignore',
              'README.md', 'THIRD-PARTY-NOTICES.txt', 'docs/自建部署.md', 'docs/快捷指令与历史.md',
              '.github/workflows/shortcuty.yml', '.github/workflows/hubsign.yml'])
 

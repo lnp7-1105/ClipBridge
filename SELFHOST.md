@@ -72,7 +72,18 @@ python3 selfhost.py --source --out dist/ClipBridge-Source-1.0.0.zip
 
 只在隔离测试机上设置 `CLIPBRIDGE_LOOPBACK_TEST=1` 运行 Node 测试，可在回环 8443 验证配对和交换。额外设置 `CLIPBRIDGE_TEST_CADDY` 为本机 Caddy 可执行文件绝对路径可加入回环 9443 临时证书测试。打包命令要求目标文件不存在。
 
-### GitHub Actions 使用 Shortcuty 签名
+### 本机签名与 GitHub 发布
+
+推荐在维护者自己的电脑上运行。除上述 Python 和 Cherri 外，请把 `curl` 与 `lzfse` 加入 PATH。Linux 的工具版本、下载地址和 SHA-256 见 `.github/workflows/shortcuty.yml`。仅上传时需要已登录的 GitHub CLI（`gh`）。
+
+1. 在项目根目录执行 `python3 iphone_release.py sign`。脚本在临时目录构建并测试临传与历史，从本机将两份未绑定模板发给 Shortcuty 签名，核对摘要和工作流。无需 API 密钥。**两份模板都会发送到第三方服务。**
+2. 如果已有两份签名文件，可跳过上一步，执行 `python3 iphone_release.py pack 签名文件所在目录`。目录中应有 `剪桥临传1.0.shortcut` 和 `剪桥历史1.0.shortcut`。此命令离线重建模板、解包并比对动作及导入问题，不会再次请求签名。
+3. 两种方式都生成 `dist/ClipBridge-iPhone-1.0.0-signed.zip` 并打印 SHA-256。把校验值纳入该版本的 `SHA256SUMS.txt`。已存在的 ZIP 不会被覆盖。工作流比对不能验证 Apple 签名，发布前请在 iPhone 上验证导入、配对、交换和历史回取。
+4. 在 GitHub 准备好对应版本的 Release 后，执行 `python3 iphone_release.py upload --repo OWNER/REPO --tag v1.0`，替换为自己的仓库和发布标签。脚本重新核对本地 ZIP，只追加该附件，不创建或发布草稿，不替换同名附件，也不改动其他下载或校验清单。请使用与发布版本相符的源码。
+
+### 备选的 GitHub Actions 签名
+
+GitHub 托管环境曾收到 HTTP 403。遇到拒绝访问时可按上节从本机签名。
 
 1. 将源码包中的隐藏目录 `.github/workflows` 一并放入仓库默认分支。检查两份模板没有绑定个人文件。无需配置 API 密钥。
 2. 在 Actions 选择 **Sign iPhone shortcuts with Shortcuty**，点击 **Run workflow** 并选择默认分支。工作流仅手动运行，不发布 Release。它从源码构建并测试两份模板，再依次提交给 [Shortcuty 签名服务](https://github.com/Shortcuty/Signing-Server-API-Documentation)。
