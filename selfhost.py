@@ -22,9 +22,6 @@ def collect(server=False):
     files = {}
     for name in (SERVER + ['SELFHOST.md'] if server else SOURCE):
         path = ROOT / name
-        if name.startswith('.github/workflows/') and not path.exists():
-            # The public checkout ships inactive examples. Source ZIPs include the workflow files.
-            path = ROOT / 'docs/workflows' / (path.name + '.example')
         if path.resolve() != path or not path.is_file():
             raise ValueError('需要普通源码文件 ' + name)
         files[name] = path.read_bytes()

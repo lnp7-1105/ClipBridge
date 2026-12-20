@@ -25,8 +25,6 @@
 
 ## 开发与许可
 
-本仓库将两个签名工作流作为示例存放在 `docs/workflows/`，默认未启用。Release 附件 `ClipBridge-Source-1.0.0.zip` 含可供维护者配置的完整工作流。
-
 [构建和测试](SELFHOST.md#维护者构建) · [iPhone 快捷指令](shortcuts/README.md) · [自建部署与反向代理](docs/自建部署.md)
 
 剪桥采用 [MIT 许可证](LICENSE)，允许个人及商业使用。分发软件副本或实质性部分时，请保留版权和许可声明。Windows 依赖见[第三方声明](THIRD-PARTY-NOTICES.txt)。
