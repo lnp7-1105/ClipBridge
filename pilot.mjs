@@ -10,6 +10,7 @@ import { CloudLab } from './cloud.mjs'
 import { CloudClient, post } from './cloud-client.mjs'
 import { digest, pairing, phoneStore, pilotOrigin, serviceOrigin, showPair } from './pairing.mjs'
 import { temporarySession } from './text-session.mjs'
+import { adminSocket, pendingComputers, savedOwner } from './enrollment.mjs'
 
 export const samples = ['CB-A', 'CB-B', 'CB-C']
 export const lifetime = 20 * 60_000
@@ -118,13 +119,15 @@ function authJournal(start, now, duration) {
   }
 }
 
-export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilotOrigin, mode = 'samples') {
+export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilotOrigin, mode = 'samples', directory) {
   if (!['resident', 'text', 'samples'].includes(mode)) throw Error('unknown pilot mode')
   origin = serviceOrigin(origin)
   const start = now()
   const resident = mode === 'resident'
   const duration = resident ? Infinity : lifetime
-  const devices = pairing(ownerHash, store, now, start + duration)
+  const pending = resident && directory ? pendingComputers(now) : null
+  let admin
+  let devices = pending && ownerHash === null ? null : pairing(ownerHash, store, now, start + duration)
   const temporary = mode !== 'samples'
   let session, journal = null
   function resetText() {
@@ -161,7 +164,7 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
       if (now() - bucket >= 60000) { counts.clear(); bucket = now() }
       const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '')
       const hash = auth && digest(auth[1])
-      const role = devices.role(hash)
+      const role = devices?.role(hash)
       event = current?.observe(req, res, role, !!auth)
       const landing = req.method === 'GET' && req.url === '/pilot/pair'
       const redeem = req.method === 'POST' && req.url === '/pilot/pair/redeem'
@@ -179,18 +182,22 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
         return finish(200, { service: 'clipbridge', version: '1.0', origin })
       if (landing) return showPair(res)
       if (req.method !== 'POST') return finish(405)
+      const applying = pending && !role && auth && req.url === '/pilot/pair/status'
+      const connecting = admin && auth && req.url === '/pilot/pair/connect'
       if (redeem) {
+        if (!devices) return finish(403)
         if (req.headers.origin !== origin || req.headers.authorization !== undefined) return finish(403)
         if (!/^application\/x-www-form-urlencoded(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type'] || ''))
           return finish(415)
       } else {
-        if (!role) return finish(401)
+        if (!role && !applying && !connecting) return finish(401)
         if (!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type'] || ''))
           return finish(415)
       }
-      // Escaped surrogate pairs can occupy 12 JSON bytes per Unicode scalar.
-      const limit = (temporary && req.url === '/pilot/v2/swap') ||
-        (resident && req.url === '/pilot/v3/send') ? 16 * 1024 : 256
+      // Bound authenticated uploads by wire bytes; control requests stay small.
+      const upload = req.url === '/pilot/v2/swap' || req.url === '/pilot/v3/send'
+      const limit = resident && upload ? 1024 * 1024
+        : temporary && req.url === '/pilot/v2/swap' ? 16 * 1024 : 256
       if (Number(req.headers['content-length']) > limit) return finish(413)
       const chunks = []
       let length = 0
@@ -201,7 +208,20 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
       }
       if (now() - start >= duration) return finish(401)
       const raw = Buffer.concat(chunks, length)
+      if (connecting) {
+        if (current !== journal || devices) return finish(403)
+        const data = JSON.parse(utf8.decode(raw))
+        if (!data || Object.keys(data).length !== 1) return finish(400)
+        const accepted = admin.redeem(hash, data.link)
+        if (accepted === 'storage-error') return finish(503)
+        return accepted ? finish(200, { registered: true }) : finish(403)
+      }
+      if (applying) {
+        if (current !== journal || raw.toString('utf8') !== '{}') return finish(401)
+        return pending.offer(hash) ? finish(202, { pending: true }) : finish(429)
+      }
       if (redeem) {
+        if (current !== journal) return finish(403)
         const form = new URLSearchParams(raw.toString('utf8'))
         const ticket = form.get('ticket'), pin = form.get('pin')
         if (form.size !== 2 || !/^[\w-]{32}$/.test(ticket) || !/^\d{6}$/.test(pin)) return finish(400)
@@ -268,6 +288,24 @@ export function pilotServer(tls, ownerHash, store, now = Date.now, origin = pilo
     }
   })
   server.setTimeout(5000, socket => socket.destroy())
+  if (pending) server.once('listening', () => {
+    admin = adminSocket(directory, ownerHash, pending, (hash, commit) => {
+      const next = phoneStore(directory, digest(origin + '\n' + hash))
+      // Invalidate the old grant durably, even if the same PC returns later.
+      try {
+        if (devices) devices.revoke()
+        else next.save(null)
+      } finally {
+        resetText()
+      }
+      const replacement = pairing(hash, next, now, Infinity)
+      commit()
+      devices = replacement
+      counts.delete('windows')
+      counts.delete('iphone')
+    }, origin, now)
+    server.once('close', () => admin.close())
+  })
   if (temporary) {
     // Expiry is enforced synchronously on reads, even if the idle sweep is late.
     const timer = setInterval(() => { session?.sweep(); journal?.sweep() }, 1000).unref()
@@ -305,15 +343,21 @@ function main() {
   const origin = serviceOrigin(process.env.CLIPBRIDGE_ORIGIN || (mode !== 'resident' && pilotOrigin))
   const directory = process.env.STATE_DIRECTORY || join(process.cwd(), 'pilot-private', 'state')
   mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const id = readFileSync(privateFile('windows.id'), 'utf8')
-  if (!/^cbw1-[a-f0-9]{64}$/.test(id)) throw Error()
-  const ownerHash = id.slice(5)
+  const localAdmin = mode === 'resident' && process.platform !== 'win32'
+  let ownerHash
+  if (localAdmin) ownerHash = savedOwner(directory, privateFile('windows.id'), origin)
+  else {
+    const id = readFileSync(privateFile('windows.id'), 'utf8')
+    if (!/^cbw1-[a-f0-9]{64}$/.test(id)) throw Error()
+    ownerHash = id.slice(5)
+  }
   // Text lifetimes are relative to this process, independent of clock adjustments.
   const now = mode !== 'samples' ? () => Math.floor(performance.now()) : Date.now
   const registration = mode === 'resident' ? digest(origin + '\n' + ownerHash) : ownerHash
   const server = pilotServer(proxy ? null : {
     key: readFileSync(privateFile('server.key')), cert: readFileSync(privateFile('chain.pem'))
-  }, ownerHash, phoneStore(directory, registration), now, origin, mode)
+  }, ownerHash, ownerHash ? phoneStore(directory, registration) : null, now, origin, mode,
+  localAdmin ? directory : undefined)
   server.on('error', () => { console.error('无法启动联调监听。'); process.exitCode = 1 })
   server.listen(8443, host, () => {
     if (mode === 'resident') return console.log('五分钟临传已启动，常驻运行。')

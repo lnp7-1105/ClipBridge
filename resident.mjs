@@ -36,7 +36,11 @@ export function residentSession(now, shortText) {
     const row = keys.encrypt({ at: now(), version: ++version, order: ++order, source: epoch,
       platform: dst === windows ? 'iPhone' : 'Windows' }, text, false)
     dst.head = { ...row, conflict }
-    history = [row, ...history].slice(0, historyLimit)
+    // Keep previews encrypted and avoid opening 20 full bodies for a list.
+    const preview = text.length <= 512 ? row : keys.encrypt({
+      at: row.at, version: row.version, source: epoch + '/preview', platform: row.platform
+    }, text.slice(0, 512).toWellFormed() + '…', false)
+    history = [{ ...row, preview }, ...history].slice(0, historyLimit)
     return row.version
   }
 
@@ -44,7 +48,7 @@ export function residentSession(now, shortText) {
     sweep()
     const rows = history.map(row => ({
       source: row.platform,
-      text: keys.decrypt(row),
+      text: keys.decrypt(row.preview),
       version: row.version
     }))
     const { labels, values } = shortcutList(rows, row => row.version)
@@ -188,6 +192,15 @@ export function residentSession(now, shortText) {
       return { published }
     }
     if (!exact(body, 'epoch', 'id') || !Number.isSafeInteger(body.id) || body.id <= 0) return
+    if (path === '/pilot/v3/skip') {
+      // An interrupted Windows write must not pin later phone messages.
+      // Never touch a newer delivery, its history, or the ACK for a real write.
+      if (windows.pending?.version === body.id) {
+        windows.possible.delete(windows.pending.output)
+        windows.pending = undefined
+      }
+      return { accepted: true }
+    }
     const automatic = path === '/pilot/v3/auto-receive'
     if (automatic && state().conflict) return
     if ((automatic || path === '/pilot/v3/receive') && state().id === body.id && (windows.pending || windows.possible.size < 64)) {

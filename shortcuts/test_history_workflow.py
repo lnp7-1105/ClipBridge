@@ -23,7 +23,7 @@ class HistoryWorkflow(unittest.TestCase):
         self.assertEqual(self.workflow["WFWorkflowName"], "剪桥历史 1.0")
         self.assertEqual(self.workflow["WFWorkflowImportQuestions"][0]["ActionIndex"], 0)
 
-    def run_history(self, boards, *, selection=1, version=7):
+    def run_history(self, boards, *, selection=1, version=7, text="回取内容"):
         origin = "https://example.org"
         calls = []
 
@@ -35,13 +35,15 @@ class HistoryWorkflow(unittest.TestCase):
                 self.assertEqual((url, body), (origin + "/pilot/v3/history", {}))
                 return {"labels": ["一", "二"], "versions": {"一": 3, "二": 7}}
             self.assertEqual((url, body), (origin + "/pilot/v3/recall", {"version": 7}))
-            return {"version": version, "text": "回取内容"}
+            return {"version": version, "text": text}
 
         writes = simulate(self.workflow["WFWorkflowActions"], boards, send,
                           origin + "\n" + "b" * 64, selection=selection)
         return len(calls), writes
 
     def test_recall_only_writes_matching_version_to_unchanged_clipboard(self):
+        long = "历史🌉" * 24000
+        self.assertTrue(self.run_history([[], []], text=long) == (2, [long]))
         for original in ([], board("原文")):
             self.assertEqual(self.run_history([original, original]), (2, ["回取内容"]))
         for latest in ([], board("新复制"), board("原文", "图像")):

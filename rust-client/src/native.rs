@@ -1,4 +1,4 @@
-use clipbridge::{Board, Error, Transport, endpoint::Endpoint, short};
+use clipbridge::{Board, Error, Transport, endpoint::Endpoint, safe_local_text};
 use std::{
     ffi::c_void,
     fs::{self, File, OpenOptions},
@@ -143,6 +143,25 @@ impl Transport for Https {
 }
 
 impl Https {
+    pub fn enroll(server: &Endpoint, home: &Path, secret: &str) -> Result<(), Error> {
+        Self::health(server)?;
+        let key = identity(&server.profile(home)).map_err(|_| Error::Blocked)?;
+        let api = Self(server.clone(), std::sync::Arc::new(key));
+        // The setup parser permits only base64url characters.
+        let body = Zeroizing::new(format!(r#"{{"link":"{secret}"}}"#));
+        match api.request("pair/connect", body.as_bytes()) {
+            Ok(bytes) if serde_json::from_slice::<serde_json::Value>(&bytes)
+                .is_ok_and(|v| v["registered"] == true) => Ok(()),
+            Ok(_) => Err(Error::Invalid),
+            Err(e @ (Error::Auth | Error::Offline)) => {
+                // A reply may be lost after the service committed this identity.
+                api.post::<clipbridge::desktop::PairStatus>("pair/status", serde_json::json!({}))
+                    .map(|_| ()).map_err(|_| e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn health(server: &Endpoint) -> Result<(), Error> {
         server.verify_health(&Self::send(server, "health", &[], None)?)
     }
@@ -229,6 +248,7 @@ impl Https {
             ))?;
             match status {
                 200 => (),
+                202 if route == "pair/status" => return Err(Error::PendingApproval),
                 401 | 403 => return Err(Error::Auth),
                 429 => return Err(Error::Limited),
                 400 | 404 if matches!(route, "pair/status" | "health") => {
@@ -237,6 +257,7 @@ impl Https {
                 400 | 404 if matches!(route, "v3/state" | "v3/wait" | "v3/boundary") => {
                     return Err(Error::Upgrade);
                 }
+                413 => return Err(Error::Blocked),
                 400 | 409 => return Err(Error::Stale),
                 _ => return Err(Error::Offline),
             }
@@ -253,12 +274,36 @@ impl Https {
                 if read == 0 {
                     return Ok(reply);
                 }
-                if reply.len() + read as usize > 32768 {
+                if reply.len() + read as usize > clipbridge::MAX_UPLOAD_BYTES + 4096 {
                     return Err(Error::Invalid);
                 }
                 reply.extend_from_slice(&block[..read as usize]);
             }
         }
+    }
+}
+
+pub fn clipboard_link(hwnd: HWND) -> Option<(Endpoint, Zeroizing<String>)> {
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return None;
+        }
+        let _open = Open;
+        let raw = GetClipboardData(TEXT);
+        if raw.is_null() {
+            return None;
+        }
+        let words = (GlobalSize(raw) / 2).min(340);
+        let p = GlobalLock(raw).cast::<u16>();
+        if p.is_null() {
+            return None;
+        }
+        let data = slice::from_raw_parts(p, words);
+        let value = data.iter().position(|c| *c == 0)
+            .and_then(|end| String::from_utf16(&data[..end]).ok())
+            .map(Zeroizing::new);
+        GlobalUnlock(raw);
+        Endpoint::from_link(&value?)
     }
 }
 
@@ -305,11 +350,12 @@ impl Drop for Memory {
     }
 }
 
-pub struct Clipboard {
+pub struct Clipboard<'a> {
     pub hwnd: isize,
+    pub credential: &'a str,
 }
 const TEXT: u32 = 13; // CF_UNICODETEXT
-impl Clipboard {
+impl Clipboard<'_> {
     fn open(&self, seq: u32) -> Result<Open, Error> {
         for _ in 0..10 {
             if unsafe { OpenClipboard(self.hwnd as HWND) } != 0 {
@@ -338,7 +384,7 @@ impl Clipboard {
         }
     }
 }
-impl Board for Clipboard {
+impl Board for Clipboard<'_> {
     fn sequence(&self) -> u32 {
         unsafe { GetClipboardSequenceNumber() }
     }
@@ -361,7 +407,7 @@ impl Board for Clipboard {
             if raw.is_null() {
                 return Err(Error::Busy);
             }
-            let words = (GlobalSize(raw) / 2).min(2001);
+            let words = (GlobalSize(raw) / 2).min(clipbridge::MAX_UPLOAD_BYTES + 1);
             let p = GlobalLock(raw).cast::<u16>();
             if p.is_null() {
                 return Err(Error::Busy);
@@ -372,7 +418,7 @@ impl Board for Clipboard {
                 .position(|c| *c == 0)
                 .and_then(|end| String::from_utf16(&data[..end]).ok());
             GlobalUnlock(raw);
-            value.filter(|s| short(s)).ok_or(Error::Blocked)
+            value.filter(|s| safe_local_text(s, self.credential)).ok_or(Error::Blocked)
         }
     }
     fn write(&self, seq: u32, text: &str) -> Result<u32, Error> {
@@ -380,7 +426,7 @@ impl Board for Clipboard {
     }
 }
 
-impl Clipboard {
+impl Clipboard<'_> {
     pub fn write_local(&self, seq: u32, text: &str, recall: bool) -> Result<u32, Error> {
         let formats = Self::formats()?;
         let value = Memory::alloc(&wide(text))?;

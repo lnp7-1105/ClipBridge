@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+use zeroize::Zeroizing;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Endpoint {
@@ -15,6 +16,40 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    // A deployment link fixes the entire origin. Never combine its grant with
+    // the port field, a previously saved server or a redirected destination.
+    pub fn from_link(value: &str) -> Option<(Self, Zeroizing<String>)> {
+        let (origin, secret) = value
+            .trim_end_matches(['\r', '\n'])
+            .split_once("/#cb-connect=")?;
+        let endpoint = Self::parse(origin)?;
+        if origin != endpoint.origin()
+            || secret.len() != 43
+            || !secret
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return None;
+        }
+        Some((endpoint, Zeroizing::new(secret.to_owned())))
+    }
+
+    pub fn from_setup(address: &str, port: &str) -> Option<Self> {
+        let authority = address.strip_prefix("https://").unwrap_or(address);
+        let mut endpoint = Self::parse(&format!("https://{authority}"))?;
+        if !port.is_empty() {
+            let number = port.parse::<u16>().ok()?;
+            if number == 0
+                || number.to_string() != port
+                || (authority.contains(':') && endpoint.port != number)
+            {
+                return None;
+            }
+            endpoint.port = number;
+        }
+        Some(endpoint)
+    }
+
     // Same grammar as pairing.mjs serviceOrigin(). Parse before URL normalization so
     // paths, credentials, ambiguous ports and whitespace never reach WinHTTP.
     pub fn parse(value: &str) -> Option<Self> {
@@ -82,7 +117,7 @@ impl Endpoint {
     }
 
     pub fn pause_flag(&self) -> String {
-        format!("Paused-{}", self.digest())
+        format!("PausedAllText-{}", self.digest())
     }
 
     pub fn load(home: &Path) -> io::Result<Option<Self>> {
@@ -127,6 +162,62 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_link_pins_the_origin_and_never_enters_settings_or_sync() {
+        let origin = "https://a.test:8443";
+        let link = format!("{origin}/#cb-connect={}", "x".repeat(43));
+        assert_eq!(Endpoint::from_link(&link).unwrap().0.origin(), origin);
+        assert!(Endpoint::from_link(&format!("{link}\r\n")).is_some());
+        assert!(Endpoint::parse(&link).is_none());
+        assert!(Endpoint::from_setup(&link, "443").is_none());
+        assert!(!crate::safe_local_text(
+            &format!("message {link}"),
+            "unused"
+        ));
+        for bad in [
+            link.replace("https:", "http:"),
+            link.replace("a.test", "user@a.test"),
+            link.replace("/#", "/x/#"),
+            link.replace("/#", "//#"),
+            format!("{link}x"),
+            format!("{link}?x"),
+            link[..link.len() - 1].into(),
+            link.replace('x', "/"),
+        ] {
+            assert!(Endpoint::from_link(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn setup_accepts_separate_fields_and_pasted_https_origins() {
+        for (address, port, expected) in [
+            ("cb.123456.example", "", "https://cb.123456.example"),
+            ("A.io", "8443", "https://a.io:8443"),
+            ("https://a.io/", "443", "https://a.io"),
+            ("https://a.io:8443/", "", "https://a.io:8443"),
+            ("a.io:8443", "8443", "https://a.io:8443"),
+        ] {
+            assert_eq!(
+                Endpoint::from_setup(address, port).unwrap().origin(),
+                expected
+            );
+        }
+        assert!(Endpoint::parse("cb.123456.example").is_none());
+        for address in [
+            "",
+            "http://a.io",
+            "a.io/path",
+            "a.io?x",
+            "a.io ",
+            "a.io:443",
+        ] {
+            assert!(Endpoint::from_setup(address, "8443").is_none());
+        }
+        for port in ["0", "0443", "+443", "65536", "443/", "abc"] {
+            assert!(Endpoint::from_setup("a.io", port).is_none());
+        }
+    }
 
     #[test]
     fn canonical_origin_controls_routing_pairing_and_consent() {

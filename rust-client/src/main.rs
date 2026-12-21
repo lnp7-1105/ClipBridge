@@ -2,6 +2,8 @@
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod prompt;
+#[cfg(windows)]
 mod setup;
 #[cfg(windows)]
 mod ui;
@@ -16,21 +18,13 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     use clipbridge::endpoint::Endpoint;
-    use native::wide;
     use std::{ptr::null_mut, sync::Arc};
-    use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::*};
+    use windows_sys::Win32::UI::HiDpi::*;
     std::panic::set_hook(Box::new(|_| {}));
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let warn = |body: &str| unsafe {
-        MessageBoxW(
-            null_mut(),
-            wide(body).as_ptr(),
-            wide("剪桥 · 无法启动").as_ptr(),
-            MB_OK | MB_ICONWARNING,
-        );
-    };
+    let warn = |body: &str| prompt::info(null_mut(), "无法启动", body);
     let Ok((_lease, home)) = native::session() else {
         warn("请确认剪桥（含旧版）已退出，当前账户可写入本机用户目录。");
         return;

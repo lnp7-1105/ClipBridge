@@ -61,7 +61,7 @@ pub fn run(
     };
     let status = |s: &str| notify(Notice::Status(s.into()));
     let connection = |s: &str| notify(Notice::Connection(s.into()));
-    let b = Clipboard { hwnd };
+    let b = Clipboard { hwnd, credential: api.1.as_str() };
     // Only the read-only wait can overlap a mutation. Do not open another wait
     // until the worker has processed the previous result.
     let (watch, requests) = mpsc::channel::<Option<State>>();
@@ -78,7 +78,7 @@ pub fn run(
     let mut ready = None;
     let mut cursor: Option<State> = None;
     let mut guard = DeliveryGuard::default();
-    let mut pending: Option<(Upload, bool)> = None;
+    let mut pending: Option<Upload> = None;
     let mut attempts = 0;
     let mut retry = Instant::now();
     let mut next = retry;
@@ -87,6 +87,18 @@ pub fn run(
     let mut active = false;
     loop {
         let now = Instant::now();
+        // A recall, a copy while paused, or a failed upload protects only phone
+        // messages already present. Never leave reception disabled indefinitely.
+        if active && !paused() && pending.is_none() && local.protected && now >= next {
+            match api.receive_boundary() {
+                Ok(boundary) => local.upload_skipped(boundary),
+                Err(e) => {
+                    connection(e.message());
+                    next = Instant::now() + e.delay(failures);
+                    failures += 1;
+                }
+            }
+        }
         if active && !paused() && !waiting && ready.is_none() && now >= next {
             if watch.send(cursor.clone()).is_err() {
                 break;
@@ -116,6 +128,7 @@ pub fn run(
                         local.baseline = written;
                         guard.own = Some(written);
                         local.protected = true;
+                        next = Instant::now();
                         ready = None;
                         notify(Notice::HistoryStatus("已复制到本机剪贴板".into()));
                     }
@@ -146,10 +159,7 @@ pub fn run(
                     notify(Notice::HistoryText(text));
                 }
                 local.copied(seq);
-                pending = Some((
-                    Upload::new(seq, true, cursor.as_ref().map(|s| s.epoch.clone())),
-                    false,
-                ));
+                pending = Some(Upload::new(seq, true, cursor.as_ref().map(|s| s.epoch.clone())));
                 retry = Instant::now() + Duration::from_millis(120);
                 attempts = 0;
                 continue;
@@ -180,7 +190,7 @@ pub fn run(
             Ok(Command::Pair) => {
                 match invite(&api) {
                     Ok(n) => notify(n),
-                    Err(e) => notify(Notice::InviteFailed(e.message().into())),
+                    Err(e) => notify(Notice::InviteFailed(e)),
                 }
                 continue;
             }
@@ -194,49 +204,9 @@ pub fn run(
                 match api.post::<Value>("pair/revoke", json!({})) {
                     Ok(v) if v["revoked"] == true => {
                         cursor = None;
-                        status("已撤销手机授权");
-                        notify(Notice::PairState(Ok(PairStatus {
-                            paired: false,
-                            inviting: false,
-                            invite_state: None,
-                        })));
+                        notify(Notice::Revoked(true));
                     }
-                    _ => {
-                        notify(Notice::PairState(Err(Error::Offline)));
-                        status("撤销未确认，请检查连接并重试");
-                    }
-                }
-                continue;
-            }
-            Ok(cmd) if active && !paused() => {
-                let seq = match cmd {
-                    Command::Swap(s) | Command::Send(s) | Command::Pull(s) => s,
-                    _ => unreachable!(),
-                };
-                if seq != b.sequence() {
-                    continue;
-                }
-                local.baseline = seq;
-                if matches!(cmd, Command::Pull(_)) {
-                    pending = None;
-                    match pull(&b, &api, &mut guard, seq) {
-                        Ok(msg) => {
-                            status(msg);
-                            if let Some(own) = guard.own.filter(|&own| own == b.sequence()) {
-                                local.baseline = own;
-                                local.protected = false;
-                            }
-                        }
-                        Err(e) => status(e.message()),
-                    }
-                } else {
-                    local.protected = true;
-                    pending = Some((
-                        Upload::new(seq, false, cursor.as_ref().map(|s| s.epoch.clone())),
-                        matches!(cmd, Command::Swap(_)),
-                    ));
-                    retry = Instant::now();
-                    attempts = 0;
+                    _ => notify(Notice::Revoked(false)),
                 }
                 continue;
             }
@@ -250,7 +220,7 @@ pub fn run(
             if Instant::now() < retry {
                 continue;
             }
-            let (mut upload, swap) = pending.take().unwrap();
+            let mut upload = pending.take().unwrap();
             let mut result = upload.send(&b, &api, paused);
             if result == Err(Error::Blocked) && upload.auto {
                 // This probe contains no clipboard text. Older delayed notices
@@ -263,23 +233,11 @@ pub fn run(
             local.upload_finished(result);
             match result {
                 Ok(sent) => {
-                    if swap {
-                        match pull(&b, &api, &mut guard, upload.seq) {
-                            Ok(msg) => {
-                                status(msg);
-                                if let Some(own) = guard.own.filter(|&own| own == b.sequence()) {
-                                    local.baseline = own;
-                                }
-                            }
-                            Err(e) => status(e.message()),
-                        }
+                    status(if sent {
+                        "已发送，五分钟内有效"
                     } else {
-                        status(if sent {
-                            "已发送，五分钟内有效"
-                        } else {
-                            "内容相同，未重复发布"
-                        });
-                    }
+                        "内容相同，未重复发布"
+                    });
                 }
                 Err(e) => {
                     status(if e == Error::Blocked && upload.auto {
@@ -290,7 +248,7 @@ pub fn run(
                     if e.retry() {
                         retry = Instant::now() + e.delay(attempts);
                         attempts += 1;
-                        pending = Some((upload, swap));
+                        pending = Some(upload);
                     }
                 }
             }
@@ -303,7 +261,13 @@ pub fn run(
                 connection("已连接");
                 if s.id != 0 && cursor.as_ref() != Some(&s) {
                     if !local.can_receive(b.sequence(), &s, guard.written.as_ref()) {
-                        status("已保留本机内容，手机文本未覆盖电脑剪贴板；可在窗口中选择“仅接收”");
+                        // Do not advance the wait cursor ahead of a queued local copy.
+                        // An interrupted write may still be blocking the next phone value.
+                        if local.protected || b.sequence() != local.baseline || paused() {
+                            return Err(Error::Changed);
+                        }
+                        api.post::<Value>("v3/skip", json!({"epoch":s.epoch,"id":s.id}))?;
+                        status("已保留电脑新复制的内容，后续手机临传仍会自动接收");
                     } else {
                         guard.receive(&b, &api, &s, local.baseline, false, paused)?;
                         if guard.own == Some(b.sequence()) {
@@ -334,18 +298,4 @@ pub fn run(
             }
         }
     }
-}
-
-fn pull(
-    b: &Clipboard,
-    api: &Https,
-    guard: &mut DeliveryGuard,
-    seq: u32,
-) -> Result<&'static str, Error> {
-    let state = api.state(None)?;
-    if state.id == 0 {
-        return Ok("手机没有待接收的内容");
-    }
-    guard.receive(b, api, &state, seq, true, paused)?;
-    Ok("已接收，可直接粘贴")
 }

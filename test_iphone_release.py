@@ -47,27 +47,27 @@ class IphoneRelease(unittest.TestCase):
 
     @patch('iphone_release.subprocess.check_output')
     def test_release_must_match_and_not_have_asset(self, view):
-        for repo, tag in [('org/name', 'v2.0'), ('--help', 'v1.0')]:
+        for repo, tag in [('org/name', 'v2.0'), ('org/name', 'v1.0'), ('--help', 'v1.0.0')]:
             with self.assertRaises(ValueError):
                 release.check_target(repo, tag)
         view.assert_not_called()
-        view.return_value = b'{"tagName":"v1.0","assets":[{"name":"ClipBridge-iPhone-1.0.0-signed.zip"}]}'
+        view.return_value = b'{"tagName":"v1.0.0","assets":[{"name":"ClipBridge-iPhone-signed.zip"}]}'
         with self.assertRaisesRegex(ValueError, '不会覆盖'):
-            release.check_target('org/name', 'v1.0')
+            release.check_target('org/name', 'v1.0.0')
 
     @patch('iphone_release.subprocess.run')
-    @patch('iphone_release.subprocess.check_output', return_value=b'{"tagName":"v1.0","assets":[]}')
+    @patch('iphone_release.subprocess.check_output', return_value=b'{"tagName":"v1.0.0","assets":[]}')
     def test_upload_checks_archive_and_never_clobbers(self, view, run):
         data = self.make_package()
         self.output.write_bytes(data + b'unexpected')
         with self.assertRaises(ValueError):
-            release.upload(self.work, 'org/name', 'v1.0')
+            release.upload(self.work, 'org/name', 'v1.0.0')
         run.assert_not_called()
         self.output.write_bytes(data)
         with patch('builtins.print'):
-            release.upload(self.work, 'org/name', 'v1.0')
+            release.upload(self.work, 'org/name', 'v1.0.0')
         self.assertEqual((self.work / release.ASSET).read_bytes(), data)
-        run.assert_called_once_with(['gh', 'release', 'upload', 'v1.0', release.ASSET,
+        run.assert_called_once_with(['gh', 'release', 'upload', 'v1.0.0', release.ASSET,
                                      '--repo', 'org/name'], cwd=self.work, check=True)
 
 

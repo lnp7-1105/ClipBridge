@@ -11,5 +11,5 @@ if ! rustup target list --installed | grep -Fxq "$target"; then
 fi
 cargo build --release --locked --target "$target"
 mkdir -p ../dist
-install -m 644 "target/$target/release/clipbridge.exe" ../dist/ClipBridge-1.0.0-x64.exe
-sha256sum ../dist/ClipBridge-1.0.0-x64.exe
+install -m 644 "target/$target/release/clipbridge.exe" ../dist/ClipBridge.exe
+sha256sum ../dist/ClipBridge.exe

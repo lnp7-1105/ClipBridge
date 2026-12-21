@@ -52,7 +52,7 @@ const returnedVersion = getNumbers(getValue(reply,"version"))
 if !returnedVersion { stop() }
 if returnedVersion != version { stop() }
 const text = getValue(reply,"text")
-const valid = matchText('\A[^\x00]{1,1000}\z',"{text}",true)
+const valid = matchText('\A[^\x00]+\z',"{text}",true)
 if !valid { stop() }
 const latest = getClipboard()
 const nLatest = count(latest)

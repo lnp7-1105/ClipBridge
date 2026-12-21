@@ -26,15 +26,32 @@ impl PairStatus {
     }
 }
 
+/// Only a confirmed pairing can resume this server's saved sync preference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Startup {
+    Wait,
+    Invite,
+    Consent,
+    Ready { paused: bool },
+}
+
+pub fn startup(paired: Option<bool>, auto_invite: bool, preference: Option<bool>) -> Startup {
+    match (paired, preference) {
+        (Some(false), _) if auto_invite => Startup::Invite,
+        (Some(true), None) => Startup::Consent,
+        (Some(true), Some(paused)) => Startup::Ready { paused },
+        _ => Startup::Wait,
+    }
+}
+
 pub fn pair_error(error: Error) -> &'static str {
     match error {
-        Error::Upgrade => {
-            "配对状态需要升级服务端，同步服务可能仍可使用。请更新包含 pair/status 的服务包，无需重新配对。"
-        }
-        Error::Auth => "配对状态查询未获授权，请核对电脑指纹登记。",
-        Error::Limited => "配对状态查询被限流，将在一分钟后重试。",
-        Error::Invalid => "配对状态响应格式异常，请核对服务端版本。",
-        _ => "无法查询配对状态，请检查网络和证书。程序会自动重试，也可点击此处重试。",
+        Error::PendingApproval => "申请已送达服务器，请管理员核对下方电脑编号。",
+        Error::Auth => "服务器未认可本机指纹，请检查服务端版本。",
+        Error::Upgrade => "请更新服务端以支持配对查询，无需重新配对。",
+        Error::Limited => "请稍等一分钟，剪桥会自动重试。",
+        Error::Invalid => "请核对服务器版本和域名，再重试。",
+        _ => "请检查网络、端口和 HTTPS 证书，再重试。",
     }
 }
 
@@ -185,6 +202,22 @@ mod tests {
             ..pending.clone()
         };
         assert!(local.can_receive(9, &newer, Some(&pending)));
+    }
+
+    #[test]
+    fn startup_requires_pairing_before_consent_or_sync() {
+        for preference in [None, Some(true), Some(false)] {
+            assert_eq!(startup(None, true, preference), Startup::Wait);
+            assert_eq!(startup(Some(false), true, preference), Startup::Invite);
+            assert_eq!(startup(Some(false), false, preference), Startup::Wait);
+        }
+        assert_eq!(startup(Some(true), true, None), Startup::Consent);
+        for paused in [true, false] {
+            assert_eq!(
+                startup(Some(true), false, Some(paused)),
+                Startup::Ready { paused }
+            );
+        }
     }
 
     #[test]

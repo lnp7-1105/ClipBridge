@@ -86,7 +86,8 @@ function device(send, grant, now, resident) {
 }
 
 export function temporarySession(now, { resident = false } = {}) {
-  if (resident) return residentSession(now, shortText)
+  if (resident) return residentSession(now, value =>
+    typeof value === 'string' && value.length > 0 && value.isWellFormed() && !value.includes('\0'))
   const cloud = new CloudLab({ now, temporaryOnly: true })
   const send = request => cloud.request(request)
   const owner = post(send, '/v1/register', { platform: 'Windows' })

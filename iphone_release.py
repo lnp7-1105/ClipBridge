@@ -15,7 +15,7 @@ from selfhost import PHONE, ROOT
 from shortcuts.shortcuty import NAMES, verify_payload
 
 VERSION = '1.0.0'
-ASSET = f'ClipBridge-iPhone-{VERSION}-signed.zip'
+ASSET = 'ClipBridge-iPhone-signed.zip'
 OUTPUT = ROOT / 'dist' / ASSET
 
 
@@ -54,7 +54,7 @@ def package(work, read):
 def check_target(repo, tag):
     if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_][a-zA-Z0-9_.-]*', repo):
         raise ValueError('请提供 GitHub 仓库 OWNER/REPO')
-    if tag != 'v' + VERSION and not (VERSION.endswith('.0') and tag == 'v' + VERSION[:-2]):
+    if tag != 'v' + VERSION:
         raise ValueError('指定标签与发布包版本不一致')
     raw = subprocess.check_output(['gh', 'release', 'view', tag, '--repo', repo,
                                    '--json', 'tagName,assets'])

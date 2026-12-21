@@ -1,4 +1,4 @@
-//! Modal configuration. The test thread owns only a candidate address.
+//! Modal configuration. A health test never spends the enrollment link.
 use crate::native::{Https, wide};
 use crate::ui::{INK, MINT, MUTED, TEAL, WHITE, app_icon, rgb};
 use clipbridge::{Error, endpoint::Endpoint};
@@ -13,21 +13,28 @@ use windows_sys::Win32::{
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED},
+        Controls::{
+            DRAWITEMSTRUCT, EM_EMPTYUNDOBUFFER, EM_SETCUEBANNER, ODS_DISABLED, ODS_FOCUS,
+            ODS_SELECTED,
+        },
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{EnableWindow, GetFocus},
         WindowsAndMessaging::*,
     },
 };
+use zeroize::Zeroizing;
 
 const ADDRESS: i32 = 1001;
 const STATUS: i32 = 1002;
 const HELP: i32 = 1003;
 const TEST: i32 = 1004;
 const LABEL: i32 = 1005;
+const PORT_LABEL: i32 = 1006;
+const PORT: i32 = 1007;
+const PASTE: i32 = 1008;
 const TIP: &str = "测试连接时不会发送设备授权或剪贴板内容。";
-const CLOUD: u32 = rgb(241, 246, 247);
-const MIST: u32 = rgb(222, 246, 241);
+pub(crate) const CLOUD: u32 = rgb(241, 246, 247);
+pub(crate) const MIST: u32 = rgb(222, 246, 241);
 const ERROR: u32 = rgb(176, 68, 22);
 
 struct Dialog<'a> {
@@ -36,6 +43,8 @@ struct Dialog<'a> {
     saved: Option<Endpoint>,
     check: Option<thread::JoinHandle<(Endpoint, Result<(), Error>)>>,
     verified: Option<Endpoint>,
+    link: Option<(Endpoint, Zeroizing<String>)>,
+    connecting: bool,
     fonts: [HFONT; 4],
 }
 
@@ -46,6 +55,8 @@ pub fn configure(owner: HWND, home: &Path, current: Option<&Endpoint>) -> Option
         saved: None,
         check: None,
         verified: None,
+        link: None,
+        connecting: false,
         fonts: [null_mut(); 4],
     };
     unsafe {
@@ -57,12 +68,7 @@ pub fn configure(owner: HWND, home: &Path, current: Option<&Endpoint>) -> Option
             (&mut dialog as *mut Dialog) as isize,
         );
         if result == -1 {
-            MessageBoxW(
-                owner,
-                wide("无法打开服务器设置。").as_ptr(),
-                wide("剪桥").as_ptr(),
-                MB_ICONERROR,
-            );
+            crate::prompt::info(owner, "无法打开服务器设置", "请关闭剪桥后重新打开。");
         }
     }
     for font in dialog.fonts {
@@ -75,11 +81,65 @@ pub fn configure(owner: HWND, home: &Path, current: Option<&Endpoint>) -> Option
     dialog.saved
 }
 
-fn text(hwnd: HWND, id: i32, value: &str) {
+pub(crate) fn text(hwnd: HWND, id: i32, value: &str) {
     unsafe {
         SetDlgItemTextW(hwnd, id, wide(value).as_ptr());
         InvalidateRect(GetDlgItem(hwnd, id), null(), 0);
     }
+}
+
+// Windows keeps memory fonts private to this process and releases them on exit.
+pub(crate) fn ui_font(size: i32, bold: bool, dpi: i32, dynamic: bool) -> HFONT {
+    static FAMILY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    let family = FAMILY.get_or_init(|| {
+        for data in [
+            include_bytes!("../assets/ClipBridgeSans-Regular.otf").as_slice(),
+            include_bytes!("../assets/ClipBridgeSans-Bold.otf").as_slice(),
+        ] {
+            let mut count = 0;
+            if unsafe {
+                AddFontMemResourceEx(data.as_ptr().cast(), data.len() as u32, null(), &mut count)
+            }
+            .is_null()
+            {
+                return "Microsoft YaHei UI";
+            }
+        }
+        "ClipBridge Sans"
+    });
+    // The subset covers fixed labels. Let Windows select glyphs for user content.
+    let face = if dynamic {
+        "Microsoft YaHei UI"
+    } else {
+        *family
+    };
+    unsafe {
+        CreateFontW(
+            -(size * dpi + 48) / 96,
+            0,
+            0,
+            0,
+            if bold { 700 } else { 400 },
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            ANTIALIASED_QUALITY as u32,
+            0,
+            wide(face).as_ptr(),
+        )
+    }
+}
+
+pub(crate) fn make_fonts(dpi: i32) -> [HFONT; 4] {
+    [
+        ui_font(15, false, dpi, false),
+        ui_font(16, false, dpi, false),
+        ui_font(15, true, dpi, false),
+        ui_font(22, true, dpi, false),
+    ]
 }
 
 // Use physical dimensions derived from the monitor DPI, independent of dialog
@@ -106,39 +166,21 @@ unsafe fn layout(hwnd: HWND, dialog: *mut Dialog, suggested: Option<RECT>) {
         );
         // Window operations can reenter dialog_proc. Do not hold a reference
         // into the dialog across a message send.
-        let mut fonts = [null_mut(); 4];
-        for (font, (size, weight)) in
-            fonts
-                .iter_mut()
-                .zip([(14, 400), (16, 400), (15, 600), (22, 600)])
-        {
-            *font = CreateFontW(
-                -px(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                wide("Microsoft YaHei UI").as_ptr(),
-            );
-        }
+        let fonts = make_fonts(dpi);
         let old = std::mem::replace(&mut (*dialog).fonts, fonts);
         SendDlgItemMessageW(hwnd, ADDRESS, WM_SETFONT, fonts[1] as usize, 1);
+        SendDlgItemMessageW(hwnd, PORT, WM_SETFONT, fonts[1] as usize, 1);
         for f in old {
             if !f.is_null() {
                 DeleteObject(f);
             }
         }
         for (id, x, y, w, h) in [
+            (PASTE, 270, 18, 136, 40),
             (LABEL, 44, 93, 132, 24),
-            (ADDRESS, 57, 137, 412, 24),
+            (ADDRESS, 57, 137, 300, 24),
+            (PORT_LABEL, 384, 93, 98, 24),
+            (PORT, 397, 137, 72, 24),
             (STATUS, 44, 181, 438, 26),
             (HELP, 28, 229, 470, 26),
             (TEST, 24, 272, 116, 40),
@@ -159,7 +201,7 @@ unsafe fn layout(hwnd: HWND, dialog: *mut Dialog, suggested: Option<RECT>) {
     }
 }
 
-fn panel(dc: HDC, r: RECT, diameter: i32, fill: u32) {
+pub(crate) fn panel(dc: HDC, r: RECT, diameter: i32, fill: u32) {
     unsafe {
         let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
         let pen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -178,7 +220,7 @@ fn panel(dc: HDC, r: RECT, diameter: i32, fill: u32) {
     }
 }
 
-fn label(dc: HDC, mut r: RECT, font: HFONT, color: u32, value: &str, align: u32) {
+pub(crate) fn label(dc: HDC, mut r: RECT, font: HFONT, color: u32, value: &str, align: u32) {
     unsafe {
         let old = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
@@ -236,33 +278,27 @@ fn paint(hwnd: HWND, fonts: [HFONT; 4]) {
             DT_CENTER,
         );
         panel(dc, rect(24, 76, 478, 144), px(32), WHITE);
-        label(
-            dc,
-            rect(176, 93, 306, 24),
-            fonts[0],
-            MUTED,
-            "示例  https://sync.example.org:8443",
-            DT_RIGHT,
-        );
-        let focus = GetFocus() == GetDlgItem(hwnd, ADDRESS);
-        panel(
-            dc,
-            rect(44, 126, 438, 46),
-            px(20),
-            if focus { TEAL } else { rgb(184, 205, 209) },
-        );
-        let n = if focus { 2 } else { 1 };
-        panel(
-            dc,
-            rect(44 + n, 126 + n, 438 - 2 * n, 46 - 2 * n),
-            px(20 - 2 * n),
-            WHITE,
-        );
+        for (id, x, width) in [(ADDRESS, 44, 326), (PORT, 384, 98)] {
+            let focus = GetFocus() == GetDlgItem(hwnd, id);
+            panel(
+                dc,
+                rect(x, 126, width, 46),
+                px(20),
+                if focus { TEAL } else { rgb(184, 205, 209) },
+            );
+            let n = if focus { 2 } else { 1 };
+            panel(
+                dc,
+                rect(x + n, 126 + n, width - 2 * n, 46 - 2 * n),
+                px(20 - 2 * n),
+                WHITE,
+            );
+        }
         EndPaint(hwnd, &ps);
     }
 }
 
-fn draw_item(item: &DRAWITEMSTRUCT, fonts: [HFONT; 4]) {
+pub(crate) fn draw_item(item: &DRAWITEMSTRUCT, fonts: [HFONT; 4]) {
     unsafe {
         let dc = item.hDC;
         let mut r = item.rcItem;
@@ -272,19 +308,22 @@ fn draw_item(item: &DRAWITEMSTRUCT, fonts: [HFONT; 4]) {
         let title = String::from_utf16_lossy(&buf[..n as usize]);
         let dpi = GetDpiForWindow(item.hwndItem) as i32;
         let px = |v: i32| v * dpi / 96;
-        let bg = if matches!(id, LABEL | STATUS) {
+        let bg = if matches!(id, LABEL | PORT_LABEL | STATUS) {
             WHITE
         } else {
             CLOUD
         };
         panel(dc, r, 0, bg);
         match id {
-            LABEL => label(dc, r, fonts[2], INK, &title, DT_LEFT),
+            LABEL | PORT_LABEL => label(dc, r, fonts[2], INK, &title, DT_LEFT),
             HELP => label(dc, r, fonts[0], MUTED, &title, DT_LEFT),
             STATUS => {
                 let color = if title == TIP {
                     MUTED
-                } else if title.starts_with("连接成功") || title.starts_with("正在") {
+                } else if title.starts_with("连接成功")
+                    || title.starts_with("正在")
+                    || title.starts_with("已识别")
+                {
                     TEAL
                 } else {
                     ERROR
@@ -312,7 +351,7 @@ fn draw_item(item: &DRAWITEMSTRUCT, fonts: [HFONT; 4]) {
                 } else {
                     match id {
                         IDOK => (TEAL, WHITE),
-                        TEST => (MIST, TEAL),
+                        PASTE => (MIST, TEAL),
                         _ => (WHITE, INK),
                     }
                 };
@@ -327,11 +366,48 @@ fn draw_item(item: &DRAWITEMSTRUCT, fonts: [HFONT; 4]) {
     }
 }
 
-fn input(hwnd: HWND) -> Option<Endpoint> {
-    // One extra character beyond the longest legal URL, plus the terminator.
-    let mut buf = [0; 270];
+fn address_text(hwnd: HWND) -> Option<Zeroizing<String>> {
+    let mut buf = Zeroizing::new([0u16; 340]);
     let len = unsafe { GetDlgItemTextW(hwnd, ADDRESS, buf.as_mut_ptr(), buf.len() as i32) };
-    Endpoint::parse(&String::from_utf16(&buf[..len as usize]).ok()?)
+    String::from_utf16(&buf[..len as usize])
+        .ok()
+        .map(Zeroizing::new)
+}
+
+fn input(hwnd: HWND) -> Option<Endpoint> {
+    let address = address_text(hwnd)?;
+    let mut buf = [0u16; 7];
+    let len = unsafe { GetDlgItemTextW(hwnd, PORT, buf.as_mut_ptr(), buf.len() as i32) };
+    Endpoint::from_setup(&address, &String::from_utf16(&buf[..len as usize]).ok()?)
+}
+
+unsafe fn apply_link(hwnd: HWND, ptr: *mut Dialog, parsed: Option<(Endpoint, Zeroizing<String>)>) {
+    unsafe {
+        (*ptr).link = None;
+        (*ptr).verified = None;
+        text(
+            hwnd,
+            ADDRESS,
+            parsed.as_ref().map_or("", |(ep, _)| ep.host()),
+        );
+        SendDlgItemMessageW(hwnd, ADDRESS, EM_EMPTYUNDOBUFFER, 0, 0);
+        if let Some((endpoint, secret)) = parsed {
+            text(hwnd, PORT, &endpoint.port().to_string());
+            (*ptr).link = Some((endpoint, secret));
+            text(hwnd, IDOK, "连接");
+            text(hwnd, STATUS, "已识别专属地址，请核对域名和端口后连接。");
+        } else {
+            text(hwnd, STATUS, "请复制完整的专属连接地址，再点击粘贴。");
+        }
+    }
+}
+
+unsafe fn busy(hwnd: HWND, active: bool) {
+    for id in [ADDRESS, PORT, PASTE, TEST, IDOK, IDCANCEL] {
+        unsafe {
+            EnableWindow(GetDlgItem(hwnd, id), (!active) as i32);
+        }
+    }
 }
 
 unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
@@ -353,14 +429,28 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     ADDRESS,
                     EM_SETCUEBANNER,
                     1,
-                    wide("输入 HTTPS 地址，端口可选").as_ptr() as isize,
+                    wide("粘贴专属地址或输入域名").as_ptr() as isize,
+                );
+                SendDlgItemMessageW(
+                    hwnd,
+                    PORT,
+                    EM_SETCUEBANNER,
+                    1,
+                    wide("443").as_ptr() as isize,
                 );
                 if let Some(current) = (*ptr).current {
-                    text(hwnd, ADDRESS, &current.origin());
+                    text(hwnd, ADDRESS, current.host());
+                    if current.port() != 443 {
+                        text(hwnd, PORT, &current.port().to_string());
+                    }
                     text(hwnd, HELP, "同步已暂停。更换地址后，请重新打开剪桥。");
                     text(hwnd, IDOK, "完成");
                 } else {
-                    text(hwnd, HELP, "首次部署可先保存，再从托盘菜单导出电脑指纹。");
+                    text(
+                        hwnd,
+                        HELP,
+                        "首次连接请粘贴部署时生成的专属地址，端口会自动填写。",
+                    );
                 }
                 text(hwnd, STATUS, TIP);
             }
@@ -374,18 +464,32 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 return GetStockObject(WHITE_BRUSH) as isize;
             }
             WM_COMMAND
-                if id == ADDRESS && matches!((wp >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) =>
+                if matches!(id, ADDRESS | PORT)
+                    && matches!((wp >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) =>
             {
                 InvalidateRect(hwnd, null(), 0);
             }
+            WM_CLOSE | WM_COMMAND if (*ptr).connecting => return 1,
             WM_CLOSE => {
                 EndDialog(hwnd, 0);
             }
             WM_COMMAND if id == IDCANCEL => {
                 EndDialog(hwnd, 0);
             }
-            WM_COMMAND if id == ADDRESS && (wp >> 16) as u32 == EN_CHANGE => {
+            WM_COMMAND if id == PASTE => {
+                apply_link(hwnd, ptr, crate::native::clipboard_link(hwnd));
+            }
+            WM_COMMAND if matches!(id, ADDRESS | PORT) && (wp >> 16) as u32 == EN_CHANGE => {
                 (*ptr).verified = None;
+                (*ptr).link = None;
+                if id == ADDRESS
+                    && let Some(raw) = address_text(hwnd)
+                    && raw.contains('#')
+                {
+                    // Replace the paste before painting, and discard the edit undo history.
+                    apply_link(hwnd, ptr, Endpoint::from_link(&raw));
+                    return 1;
+                }
                 if let Some(current) = (*ptr).current {
                     let unchanged = input(hwnd).as_ref() == Some(current);
                     text(
@@ -397,47 +501,81 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             "保存并退出"
                         },
                     );
+                } else {
+                    text(hwnd, IDOK, "保存");
                 }
                 text(hwnd, STATUS, TIP);
             }
             WM_COMMAND if id == IDOK || id == TEST => {
                 let Some(endpoint) = input(hwnd) else {
-                    text(hwnd, STATUS, "请输入 HTTPS 域名，去掉路径、空格和参数。");
+                    text(hwnd, STATUS, "请输入有效域名，端口填 1–65535 或留空。");
                     return 1;
                 };
-                if id == TEST {
+                if id == TEST || (*ptr).link.is_some() {
                     if (*ptr).check.is_some() {
                         return 1;
                     }
                     (*ptr).verified = None;
+                    let secret = if id == IDOK {
+                        let Some((bound, secret)) = (*ptr).link.as_ref() else {
+                            return 1;
+                        };
+                        if *bound != endpoint {
+                            return 1;
+                        }
+                        Some(secret.clone())
+                    } else {
+                        None
+                    };
+                    let connecting = secret.is_some();
+                    let home = (*ptr).home.to_path_buf();
+                    if SetTimer(hwnd, 1, 100, None) == 0 {
+                        text(hwnd, STATUS, "无法启动连接，请重试。");
+                        return 1;
+                    }
                     let task = thread::Builder::new().spawn(move || {
-                        let result = Https::health(&endpoint);
+                        let result = if let Some(secret) = secret {
+                            Https::enroll(&endpoint, &home, &secret)
+                        } else {
+                            Https::health(&endpoint)
+                        };
                         (endpoint, result)
                     });
-                    if let Ok(task) = task
-                        && SetTimer(hwnd, 1, 100, None) != 0
-                    {
+                    if let Ok(task) = task {
                         (*ptr).check = Some(task);
-                        EnableWindow(GetDlgItem(hwnd, TEST), 0);
-                        text(hwnd, STATUS, "正在测试 HTTPS 连接…");
+                        (*ptr).connecting = connecting;
+                        if connecting {
+                            busy(hwnd, true);
+                            text(hwnd, STATUS, "正在验证服务器并登记这台电脑…");
+                        } else {
+                            EnableWindow(GetDlgItem(hwnd, TEST), 0);
+                            text(hwnd, STATUS, "正在测试 HTTPS 连接…");
+                        }
                     } else {
+                        KillTimer(hwnd, 1);
                         text(hwnd, STATUS, "无法启动测试，请重试。");
                     }
                 } else if (*ptr).current == Some(&endpoint) {
                     EndDialog(hwnd, 0);
                 } else {
                     if (*ptr).verified.as_ref() != Some(&endpoint) {
-                        let warning = format!(
-                            "尚未确认此服务可用。只保存你信任的地址。\n\n{}\n\n仍要保存吗？",
-                            endpoint.origin()
-                        );
-                        if MessageBoxW(
+                        if !crate::prompt::ask(
                             hwnd,
-                            wide(&warning).as_ptr(),
-                            wide("剪桥 · 确认地址").as_ptr(),
-                            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
-                        ) != IDYES
-                        {
+                            "确认服务器地址",
+                            &endpoint.origin(),
+                            &[
+                                (
+                                    "还没有验证此服务器",
+                                    "请核对域名和端口。仅在你信任此服务器时继续。",
+                                ),
+                                (
+                                    "没有专属地址？",
+                                    "可以先保存，再由服务器管理员核对电脑编号。",
+                                ),
+                            ],
+                            "仍然保存",
+                            "返回检查",
+                        ) {
                             return 1;
                         }
                     }
@@ -459,12 +597,35 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 KillTimer(hwnd, 1);
                 let task = (*ptr).check.take().unwrap();
-                EnableWindow(GetDlgItem(hwnd, TEST), 1);
+                let connecting = std::mem::take(&mut (*ptr).connecting);
+                if connecting {
+                    busy(hwnd, false);
+                } else {
+                    EnableWindow(GetDlgItem(hwnd, TEST), 1);
+                }
                 let Ok((endpoint, result)) = task.join() else {
                     text(hwnd, STATUS, "测试未完成，请重试。");
                     return 1;
                 };
                 if input(hwnd).as_ref() == Some(&endpoint) {
+                    if connecting && result.is_ok() {
+                        (*ptr).link = None;
+                        if (*ptr).current == Some(&endpoint) {
+                            EndDialog(hwnd, 0);
+                        } else if endpoint.save((*ptr).home).is_ok() {
+                            (*ptr).saved = Some(endpoint);
+                            EndDialog(hwnd, 1);
+                        } else {
+                            (*ptr).verified = Some(endpoint);
+                            text(hwnd, IDOK, "保存");
+                            text(
+                                hwnd,
+                                STATUS,
+                                "登记成功，地址保存失败，请检查目录权限后重试。",
+                            );
+                        }
+                        return 1;
+                    }
                     text(
                         hwnd,
                         STATUS,
@@ -475,6 +636,13 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             }
                             Err(Error::Invalid) => "响应无效或服务器公布的地址不一致，请核对地址。",
                             Err(Error::Upgrade) => "未找到剪桥 1.0 服务，请检查部署和版本。",
+                            Err(Error::Auth) if connecting => {
+                                "地址已失效或已绑定其他电脑，请检查部署状态。"
+                            }
+                            Err(Error::Blocked) if connecting => {
+                                "无法读取本机设备身份，请检查目录权限。"
+                            }
+                            Err(Error::Limited) => "请求过于频繁，请稍后再试。",
                             Err(_) => "连接失败，请检查网络、地址、证书和服务配置。",
                         },
                     );

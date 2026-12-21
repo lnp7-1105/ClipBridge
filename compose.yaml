@@ -40,6 +40,7 @@ services:
         bind:
           create_host_path: false
       - ./pilot.mjs:/srv/pilot.mjs:ro
+      - ./enrollment.mjs:/srv/enrollment.mjs:ro
       - ./cloud.mjs:/srv/cloud.mjs:ro
       - ./text-session.mjs:/srv/text-session.mjs:ro
       - ./resident.mjs:/srv/resident.mjs:ro

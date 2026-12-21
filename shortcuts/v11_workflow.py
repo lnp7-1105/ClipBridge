@@ -166,7 +166,9 @@ def simulate(actions, boards, send, identity, *, messages=None, selection=0):
                 rhs = value(p["WFConditionalActionString"]) if "WFConditionalActionString" in p else (
                     value(p["WFNumberValue"]) if "WFNumberValue" in p else None
                 )
-                if p["WFCondition"] == 2:
+                if p["WFCondition"] == 99:
+                    passed = rhs in lhs
+                elif p["WFCondition"] == 2:
                     passed = lhs > rhs
                 else:
                     passed = {101: not lhs, 100: bool(lhs), 4: lhs == rhs, 5: lhs != rhs}[p["WFCondition"]]

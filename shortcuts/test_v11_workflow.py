@@ -93,18 +93,37 @@ class V11Workflow(unittest.TestCase):
             self.assertIn(calls[0][0], {"ready"})
 
     def test_body_never_contains_credential(self):
-        for item in ("a" * 64, ACCESS):
+        for item in ("a" * 64, ACCESS, "copy " + ACCESS, "prefix " + "a" * 64 + " suffix"):
             calls, writes = self.run_flow([board(item)], [{"session": "b" * 32}])
             self.assertEqual(calls, [("ready", {})])
-            self.assertFalse(writes)
-        for item in ("123456", "验证码", "b" * 64, "云 " * 12, "copy " + ACCESS):
-            calls, writes = self.run_flow([board(item)], [{"session":"b"*32},{"text":""}])
-            self.assertEqual([route for route,_ in calls],["ready","pull"])
             self.assertFalse(writes)
         for action in self.actions:
             if action["WFWorkflowActionIdentifier"].endswith("downloadurl"):
                 body = str(action["WFWorkflowActionParameters"].get("WFJSONValues", {}))
                 self.assertNotIn("secret", body)
+
+    def test_manual_upload_ignores_content_patterns(self):
+        for item in ("123456", "验证码", "password", "b" * 64, "云 " * 12, "文🌉" * 24000):
+            with self.subTest(length=len(item)):
+                calls, writes = self.run_flow([board(item)] * 2,
+                                              [{"session": "b" * 32}, {"text": ""}])
+                self.assertEqual([route for route, _ in calls], ["ready", "swap"])
+                self.assertEqual(calls[1][1]["text"], item)
+                self.assertFalse(writes)
+
+    def test_invalid_text_still_only_pulls(self):
+        for item in ("", "a\x00b"):
+            calls, writes = self.run_flow([board(item)], [{"session": "b" * 32}, {"text": ""}])
+            self.assertEqual([route for route, _ in calls], ["ready", "pull"])
+            self.assertFalse(writes)
+
+    def test_long_text_received_by_swap_or_pull(self):
+        text = "电脑🌉" * 24000
+        for original in ([], board("手机")):
+            calls, writes = self.run_flow([original] * 3, [
+                {"session": "b" * 32}, {"text": text}, {"accepted": True}])
+            self.assertEqual(calls[-1][0], "ack")
+            self.assertTrue(writes == [text])
 
     def test_contract_rejects_ack_before_local_write(self):
         actions = copy.deepcopy(self.actions)

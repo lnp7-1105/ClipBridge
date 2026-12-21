@@ -8,9 +8,6 @@ pub enum Command {
     Copy,
     RecallHistory { sequence: u32, text: String },
     Pause(bool),
-    Swap(u32),
-    Send(u32),
-    Pull(u32),
     Pair,
     PairStatus,
     Revoke,
@@ -28,7 +25,8 @@ pub enum Notice {
     },
     HistoryText(String),
     HistoryStatus(String),
-    InviteFailed(String),
+    InviteFailed(clipbridge::Error),
+    Revoked(bool),
     PairState(Result<clipbridge::desktop::PairStatus, clipbridge::Error>),
 }
 
@@ -36,7 +34,7 @@ mod win32 {
     use super::*;
     use clipbridge::{
         Error,
-        desktop::{InviteState, Viewport, pair_error},
+        desktop::{InviteState, Startup, Viewport, startup},
         endpoint::Endpoint,
     };
     use qrcode::QrCode;
@@ -57,6 +55,10 @@ mod win32 {
     pub(crate) const fn rgb(r: u32, g: u32, b: u32) -> u32 {
         r | (g << 8) | (b << 16)
     }
+    const WM_CONSENT: u32 = WM_APP + 43;
+    const MENU_RETRY: u32 = 113;
+    const MENU_REFRESH: u32 = 114;
+    const MENU_BACK: u32 = 115;
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_NOTICE: u32 = WM_APP + 42;
     const TRAY_ID: u32 = 7;
@@ -78,6 +80,11 @@ mod win32 {
         home: PathBuf,
         server: Endpoint,
         configuring: bool,
+        preference: Option<bool>,
+        auto_invite: bool,
+        revoke_failed: bool,
+        consent_pending: bool,
+        replacing: bool,
         paused: bool,
         autostart: bool,
         status: String,
@@ -86,13 +93,12 @@ mod win32 {
         invite: Option<InviteView>,
         awaiting_pair_result: bool,
         paired: Option<bool>,
-        pair_checked: bool,
         pair_error: Option<Error>,
         pair_feedback: String,
         last_pair_check: std::time::Instant,
         copy_queued: Arc<AtomicU32>,
         font_dpi: i32,
-        fonts: [HFONT; 12],
+        fonts: [HFONT; 13],
         history: VecDeque<String>,
         checking: bool,
         requesting: bool,
@@ -106,7 +112,7 @@ mod win32 {
     struct InviteView {
         pin: String,
         until: std::time::Instant,
-        qr: Option<QrView>,
+        qr: QrView,
     }
 
     struct QrView {
@@ -123,23 +129,11 @@ mod win32 {
         let (command_tx, command_rx) = mpsc::channel();
         let (worker_notice_tx, ui_notice_rx) = mpsc::channel();
         let copy_queued = Arc::new(AtomicU32::new(0));
-        let pause_flag = server.pause_flag();
-        let paused = state_flag(&pause_flag).unwrap_or_else(|| {
-            let body = format!(
-                "服务器：{}\n\n将自动上传新复制的普通短文本，并用手机新消息更新剪贴板。中转可读正文，五分钟有效。最近 20 条普通文本保留在本机内存，退出清空。规则不能识别所有隐私内容。手动发送会提交当前短文本。\n\n启用自动同步？选择“否”将暂停。",
-                server.origin()
-            );
-            let paused = message_box(null_mut(), &body, "剪桥 · 隐私说明", MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION) != IDYES;
-            !write_dword(&pause_flag, paused as u32) || paused
-        });
+        let preference = state_flag(&server.pause_flag());
+        let paused = true;
         let autostart = state_flag("AutoStart").unwrap_or(true);
         if !set_autostart(autostart) {
-            message_box(
-                null_mut(),
-                "登录自启设置失败，请检查注册表权限。",
-                "剪桥",
-                MB_OK | MB_ICONWARNING,
-            );
+            crate::prompt::info(null_mut(), "登录自启设置失败", "请检查注册表权限。");
         }
         PAUSED.store(paused, Ordering::SeqCst);
         let _ = command_tx.send(Command::Pause(paused));
@@ -150,6 +144,11 @@ mod win32 {
             home,
             server,
             configuring: false,
+            preference,
+            auto_invite: true,
+            revoke_failed: false,
+            consent_pending: false,
+            replacing: false,
             paused,
             autostart,
             status: "正在启动".to_string(),
@@ -158,13 +157,12 @@ mod win32 {
             invite: None,
             awaiting_pair_result: false,
             paired: None,
-            pair_checked: false,
             pair_error: None,
             pair_feedback: String::new(),
             last_pair_check: std::time::Instant::now(),
             copy_queued: copy_queued.clone(),
             font_dpi: 0,
-            fonts: [null_mut(); 12],
+            fonts: [null_mut(); 13],
             history: VecDeque::new(),
             checking: true,
             requesting: false,
@@ -211,16 +209,11 @@ mod win32 {
                 (&mut *state as *mut State).cast(),
             );
             if hwnd.is_null() {
-                message_box(null_mut(), "窗口创建失败。", "剪桥", MB_OK);
+                crate::prompt::info(null_mut(), "窗口创建失败", "请重新打开剪桥。");
                 return;
             }
             if AddClipboardFormatListener(hwnd) == 0 {
-                message_box(
-                    hwnd,
-                    "系统剪贴板监听不可用，请退出再试。",
-                    "剪桥",
-                    MB_OK | MB_ICONERROR,
-                );
+                crate::prompt::info(hwnd, "剪贴板监听不可用", "请退出后重试。");
                 return;
             }
             let tray = add_tray(hwnd);
@@ -309,6 +302,8 @@ mod win32 {
                 WM_TIMER if wparam == 2 => {
                     let interval = if (*ptr).pair_error == Some(Error::Limited) {
                         60
+                    } else if (*ptr).pair_error == Some(Error::PendingApproval) {
+                        5
                     } else if (*ptr).awaiting_pair_result {
                         3
                     } else {
@@ -327,18 +322,54 @@ mod win32 {
                         .is_some_and(|i| i.until <= std::time::Instant::now())
                     {
                         (*ptr).invite = None;
-                        (*ptr).status = "二维码已过期，请重新生成".into();
                         KillTimer(hwnd, 1);
+                        (*ptr).pair_feedback = "二维码已过期".into();
                         check_pair(&mut *ptr);
                         refresh(hwnd, &mut *ptr);
-                    } else if (*ptr).invite.is_some() {
+                    } else if (*ptr).invite.is_some() && pairing(&*ptr) {
                         let view = viewport(hwnd);
                         let mut rect = bounds(TIMER, view.scale);
                         OffsetRect(&mut rect, view.x, view.y);
                         InvalidateRect(hwnd, &rect, 0);
-                    } else {
+                    } else if (*ptr).invite.is_none() {
                         KillTimer(hwnd, 1);
                     }
+                    0
+                }
+                WM_CONSENT => {
+                    if (*ptr).paired == Some(true)
+                        && (*ptr).preference.is_none()
+                        && !(*ptr).configuring
+                        && IsWindowVisible(hwnd) != 0
+                    {
+                        let origin = (*ptr).server.origin();
+                        let paused = !crate::prompt::ask(
+                            hwnd,
+                            "开启自动同步？",
+                            &origin,
+                            &[
+                                (
+                                    "电脑与手机双向同步",
+                                    "自动上传新复制的纯文本和链接，接收手机文本到剪贴板。",
+                                ),
+                                (
+                                    "请留意敏感内容",
+                                    "密码和验证码也会上传。私密标记内容与本机授权串会跳过。",
+                                ),
+                                (
+                                    "服务器可以读取正文",
+                                    "最近 20 条交换记录最多保留 30 天。可随时暂停自动同步。",
+                                ),
+                            ],
+                            "开启自动同步",
+                            "暂不开启",
+                        );
+                        if (*ptr).paired == Some(true) {
+                            save_preference(hwnd, ptr, paused);
+                        }
+                    }
+                    (*ptr).consent_pending = false;
+                    refresh(hwnd, &mut *ptr);
                     0
                 }
                 WM_NOTICE => {
@@ -442,9 +473,12 @@ mod win32 {
                 WM_TRAY if !(*ptr).configuring => {
                     match lparam as u32 {
                         WM_LBUTTONDBLCLK => handle_menu(hwnd, ptr, MENU_SHOW),
-                        WM_RBUTTONUP | WM_CONTEXTMENU => {
-                            show_tray_menu(hwnd, (*ptr).paused, (*ptr).autostart)
-                        }
+                        WM_RBUTTONUP | WM_CONTEXTMENU => show_tray_menu(
+                            hwnd,
+                            (*ptr).paused,
+                            (*ptr).autostart,
+                            (*ptr).paired == Some(true) && (*ptr).preference.is_some(),
+                        ),
                         _ => {}
                     }
                     0
@@ -487,7 +521,15 @@ mod win32 {
                 Notice::Connection(s) => state.connection = s,
                 Notice::InviteFailed(s) => {
                     state.requesting = false;
-                    state.status = s;
+                    state.pair_error = Some(s);
+                    if s == Error::Auth {
+                        state.paired = None;
+                        state.replacing = false;
+                        state.auto_invite = true;
+                        set_paused(state, true);
+                    }
+                    state.pair_feedback.clear();
+                    state.awaiting_pair_result = false;
                 }
                 Notice::HistoryText(text) => {
                     if state.paused || state.history.front() == Some(&text) {
@@ -501,42 +543,93 @@ mod win32 {
                     state.history_scroll = 0;
                 }
                 Notice::HistoryStatus(s) => state.history_status = s,
+                Notice::Revoked(ok) => {
+                    state.invite = None;
+                    state.awaiting_pair_result = false;
+                    state.revoke_failed = !ok;
+                    state.pair_feedback = if ok {
+                        "已撤销配对"
+                    } else {
+                        "撤销未确认"
+                    }
+                    .into();
+                    if ok {
+                        state.paired = Some(false);
+                        state.pair_error = None;
+                        state.replacing = false;
+                        state.history.clear();
+                        state.history_scroll = 0;
+                        state.history_status.clear();
+                    } else {
+                        state.replacing = false;
+                        check_pair(state);
+                    }
+                }
                 Notice::PairState(paired) => {
                     state.checking = false;
                     let previous = state.paired;
-                    let previous_error = state.pair_error;
                     state.paired = paired.as_ref().ok().map(|p| p.paired);
                     state.pair_error = paired.as_ref().err().copied();
-                    let ended =
-                        paired.as_ref().is_ok_and(|p| !p.inviting) && state.awaiting_pair_result;
-                    if ended {
-                        state.awaiting_pair_result = false;
+                    if matches!(state.pair_error, Some(Error::Auth | Error::PendingApproval)) {
                         state.invite = None;
-                        unsafe { KillTimer(hwnd, 1) };
-                        let pair = paired.as_ref().unwrap();
-                        state.pair_feedback = if pair.completed() {
-                            show_notification(
-                                hwnd,
-                                "配对成功",
-                                "手机授权已生成，请保存 iphone.access 并用于快捷指令。",
-                            );
-                            "手机配对成功，已返回同步界面"
-                        } else if pair.invite_state == Some(InviteState::Expired) {
-                            "二维码已过期，请重新生成"
-                        } else if pair.invite_state == Some(InviteState::Cancelled) {
-                            "配对邀请已取消，请重新生成"
-                        } else {
-                            "邀请已结束，配对状态已更新"
-                        }
-                        .into();
-                        state.status = state.pair_feedback.clone();
-                    } else if state.pair_checked
-                        && previous == state.paired
-                        && previous_error == state.pair_error
-                    {
-                        continue;
+                        state.replacing = false;
+                        state.awaiting_pair_result = false;
+                        state.auto_invite = true;
                     }
-                    state.pair_checked = true;
+                    if let Ok(pair) = paired {
+                        if !pair.paired {
+                            state.revoke_failed = false;
+                        }
+                        if !pair.inviting && state.awaiting_pair_result {
+                            state.awaiting_pair_result = false;
+                            state.invite = None;
+                            unsafe {
+                                KillTimer(hwnd, 1);
+                            }
+                            state.pair_feedback = match pair.invite_state {
+                                _ if pair.completed() => {
+                                    state.replacing = false;
+                                    if unsafe { IsWindowVisible(hwnd) } == 0 {
+                                        show_notification(
+                                            hwnd,
+                                            "配对成功",
+                                            "请在手机保存 iphone.access 并用于快捷指令。",
+                                        );
+                                    }
+                                    "配对成功，请在手机保存 iphone.access"
+                                }
+                                Some(InviteState::Expired) => "二维码已过期",
+                                Some(InviteState::Cancelled) => "邀请已取消",
+                                _ => "本次邀请已结束",
+                            }
+                            .into();
+                        }
+                        if !pair.paired && (previous == Some(true) || !state.history.is_empty()) {
+                            state.replacing = false;
+                            state.history.clear();
+                            state.history_scroll = 0;
+                            state.history_status.clear();
+                        }
+                    }
+                    match startup(state.paired, state.auto_invite, state.preference) {
+                        Startup::Invite => {
+                            set_paused(state, true);
+                            if !state.configuring && unsafe { IsWindowVisible(hwnd) } != 0 {
+                                request_invite(state);
+                            }
+                        }
+                        Startup::Consent => {
+                            if !state.consent_pending
+                                && !state.configuring
+                                && unsafe { IsWindowVisible(hwnd) } != 0
+                            {
+                                state.consent_pending =
+                                    unsafe { PostMessageW(hwnd, WM_CONSENT, 0, 0) } != 0;
+                            }
+                        }
+                        Startup::Ready { paused } => set_paused(state, paused || state.configuring),
+                        Startup::Wait => set_paused(state, true),
+                    }
                 }
                 Notice::Invite {
                     ticket,
@@ -544,10 +637,17 @@ mod win32 {
                     seconds,
                 } => {
                     state.requesting = false;
-                    state.pair_feedback = "请扫码并在手机输入确认码，完成后会自动返回".into();
+                    state.pair_feedback.clear();
+                    state.pair_error = None;
                     state.awaiting_pair_result = true;
                     let url = state.server.pair_url(&ticket);
-                    let qr = QrCode::new(url.as_bytes()).ok().map(|code| QrView {
+                    let Ok(code) = QrCode::new(url.as_bytes()) else {
+                        state.awaiting_pair_result = false;
+                        state.pair_feedback = "无法生成二维码".into();
+                        refresh(hwnd, state);
+                        continue;
+                    };
+                    let qr = QrView {
                         width: code.width() as i32,
                         pixels: code
                             .to_colors()
@@ -560,7 +660,7 @@ mod win32 {
                                 }
                             })
                             .collect(),
-                    });
+                    };
                     state.invite = Some(InviteView {
                         pin,
                         until: std::time::Instant::now()
@@ -578,10 +678,42 @@ mod win32 {
             refresh(hwnd, state);
         }
     }
+    fn set_paused(state: &mut State, paused: bool) {
+        if state.paused == paused {
+            return;
+        }
+        state.paused = paused;
+        PAUSED.store(paused, Ordering::SeqCst);
+        state.copy_queued.store(0, Ordering::Release);
+        let _ = state.command_tx.send(Command::Pause(paused));
+    }
+    fn request_invite(s: &mut State) {
+        if s.requesting {
+            return;
+        }
+        s.auto_invite = false;
+        s.invite = None;
+        s.awaiting_pair_result = false;
+        s.pair_feedback.clear();
+        s.requesting = s.command_tx.send(Command::Pair).is_ok();
+        if !s.requesting {
+            s.pair_error = Some(Error::Offline);
+        }
+    }
     fn check_pair(state: &mut State) {
         if !state.checking {
             state.checking = state.command_tx.send(Command::PairStatus).is_ok();
             state.last_pair_check = std::time::Instant::now();
+        }
+    }
+    unsafe fn save_preference(hwnd: HWND, ptr: *mut State, paused: bool) {
+        unsafe {
+            let saved = write_dword(&(*ptr).server.pause_flag(), paused as u32);
+            (*ptr).preference = Some(paused);
+            set_paused(&mut *ptr, paused);
+            if !saved {
+                crate::prompt::info(hwnd, "未保存同步偏好", "同步状态仅在本次运行生效。");
+            }
         }
     }
     fn handle_menu(hwnd: HWND, ptr: *mut State, id: u32) {
@@ -594,9 +726,7 @@ mod win32 {
                     // The worker and its outstanding wait never change origin.
                     // Drop pending copies and ignore clipboard changes in the dialog.
                     (*ptr).configuring = true;
-                    PAUSED.store(true, Ordering::SeqCst);
-                    (*ptr).copy_queued.store(0, Ordering::Release);
-                    let _ = (*ptr).command_tx.send(Command::Pause(true));
+                    set_paused(&mut *ptr, true);
                     let home = (*ptr).home.clone();
                     let server = (*ptr).server.clone();
                     if crate::setup::configure(hwnd, &home, Some(&server)).is_some() {
@@ -604,62 +734,60 @@ mod win32 {
                         return;
                     }
                     (*ptr).configuring = false;
-                    if !(*ptr).paused {
-                        PAUSED.store(false, Ordering::SeqCst);
-                        let _ = (*ptr).command_tx.send(Command::Pause(false));
-                    }
-                }
-                MENU_PAIR_STATUS => {
-                    let text = if let Some(error) = (*ptr).pair_error {
-                        pair_error(error)
-                    } else if (*ptr).paired == Some(true) {
-                        "手机已配对。运行手机快捷指令上传后，电脑可直接 Ctrl+V。"
-                    } else {
-                        "尚未配对手机，请点击「扫码配对手机」完成配对。"
-                    };
                     check_pair(&mut *ptr);
-                    let details = format!("{}\n\n{text}", (*ptr).server.origin());
-                    message_box(
-                        hwnd,
-                        &details,
-                        "剪桥 · 配对状态",
-                        MB_OK | MB_ICONINFORMATION,
-                    );
+                }
+                MENU_PAIR_STATUS | MENU_RETRY => {
+                    if (*ptr).paired != Some(true) && (*ptr).invite.is_none() {
+                        (*ptr).auto_invite = true;
+                    }
+                    check_pair(&mut *ptr);
+                }
+                MENU_BACK => {
+                    (*ptr).replacing = false;
                 }
                 MENU_SHOW => {
                     check_pair(&mut *ptr);
                     ShowWindow(hwnd, SW_RESTORE);
                     SetForegroundWindow(hwnd);
                 }
-                MENU_PAUSE => {
-                    let paused = !(*ptr).paused;
-                    PAUSED.store(paused, Ordering::SeqCst);
-                    (*ptr).paused = paused;
-                    (*ptr).copy_queued.store(0, Ordering::Release);
-                    let _ = (*ptr).command_tx.send(Command::Pause(paused));
-                    if !write_dword(&(*ptr).server.pause_flag(), paused as u32) {
-                        message_box(
-                            hwnd,
-                            "同步状态只在本次运行生效。",
-                            "剪桥",
-                            MB_OK | MB_ICONWARNING,
-                        );
+                MENU_PAUSE if (*ptr).paired == Some(true) && (*ptr).preference.is_some() => {
+                    save_preference(hwnd, ptr, !(*ptr).paused);
+                }
+                MENU_PAUSE => handle_menu(hwnd, ptr, MENU_SHOW),
+                MENU_PAIR | MENU_REFRESH if !(*ptr).requesting => {
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
+                    (*ptr).replacing = (*ptr).paired == Some(true);
+                    if (*ptr).paired.is_none()
+                        || ((*ptr).pair_error.is_some() && (*ptr).paired != Some(true))
+                    {
+                        (*ptr).auto_invite = true;
+                        check_pair(&mut *ptr);
+                    } else if id == MENU_REFRESH || (*ptr).invite.is_none() {
+                        request_invite(&mut *ptr);
                     }
                 }
-                MENU_PAIR if !(*ptr).requesting => {
-                    (*ptr).invite = None;
-                    (*ptr).requesting = (*ptr).command_tx.send(Command::Pair).is_ok();
-                    handle_menu(hwnd, ptr, MENU_SHOW);
-                }
                 MENU_REVOKE => {
-                    if message_box(
+                    if crate::prompt::ask(
                         hwnd,
-                        "撤销后当前手机和待用二维码都将失效。继续吗？",
-                        "剪桥",
-                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
-                    ) == IDYES
-                    {
+                        "撤销手机配对？",
+                        &(*ptr).server.origin(),
+                        &[(
+                            "此操作会中断手机访问",
+                            "当前手机和待用二维码都会失效。再次连接需要重新扫码。",
+                        )],
+                        "撤销配对",
+                        "保留配对",
+                    ) {
                         (*ptr).invite = None;
+                        (*ptr).auto_invite = false;
+                        (*ptr).awaiting_pair_result = false;
+                        (*ptr).pair_feedback = "正在撤销配对…".into();
+                        if (*ptr).preference.is_some() {
+                            save_preference(hwnd, ptr, true);
+                        } else {
+                            set_paused(&mut *ptr, true);
+                        }
                         let _ = (*ptr).command_tx.send(Command::Revoke);
                     }
                 }
@@ -678,12 +806,7 @@ mod win32 {
                         (*ptr).autostart = next
                     } else {
                         set_autostart(!next);
-                        message_box(
-                            hwnd,
-                            "登录自启设置失败，请检查注册表权限。",
-                            "剪桥",
-                            MB_OK | MB_ICONWARNING,
-                        );
+                        crate::prompt::info(hwnd, "登录自启设置失败", "请检查注册表权限。");
                     }
                 }
                 MENU_EXIT => {
@@ -691,20 +814,12 @@ mod win32 {
                     DestroyWindow(hwnd);
                     return;
                 }
-                107..=109 if !(*ptr).paused => {
-                    let seq = GetClipboardSequenceNumber();
-                    let _ = (*ptr).command_tx.send(match id {
-                        107 => Command::Swap(seq),
-                        108 => Command::Send(seq),
-                        _ => Command::Pull(seq),
-                    });
-                }
                 _ => {}
             }
             refresh(hwnd, &mut *ptr);
         }
     }
-    fn show_tray_menu(hwnd: HWND, paused: bool, autostart: bool) {
+    fn show_tray_menu(hwnd: HWND, paused: bool, autostart: bool, ready: bool) {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -718,7 +833,7 @@ mod win32 {
             );
             AppendMenuW(
                 menu,
-                MF_STRING,
+                if ready { MF_STRING } else { MF_GRAYED },
                 MENU_PAUSE as usize,
                 wide(if paused {
                     "恢复同步"
@@ -732,7 +847,7 @@ mod win32 {
                 menu,
                 MF_STRING,
                 MENU_PAIR as usize,
-                wide("显示配对二维码和 PIN").as_ptr(),
+                wide("扫码配对手机").as_ptr(),
             );
             AppendMenuW(
                 menu,
@@ -763,11 +878,6 @@ mod win32 {
                 })
                 .as_ptr(),
             );
-            if !paused {
-                for (id, text) in [(107, "双向交换"), (108, "仅发送"), (109, "仅接收")] {
-                    AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
-                }
-            }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(
                 menu,
@@ -794,10 +904,10 @@ mod win32 {
             MENU_PAIR_STATUS => (534, 21, 114, 36),
             MENU_PAUSE => (666, 21, 128, 36),
             MENU_PAIR => (44, 386, 230, 44),
-            107 => (44, 270, 230, 44),
-            108 => (44, 326, 109, 42),
-            109 => (165, 326, 109, 42),
-            TIMER => (44, 354, 230, 28),
+            MENU_BACK => (666, 21, 128, 36),
+            MENU_REFRESH | MENU_RETRY => (592, 390, 168, 46),
+            MENU_EXPORT => (394, 390, 180, 46),
+            TIMER => (50, 404, 268, 32),
             _ => (324, 145 + (id as i32 - ROW as i32) * 54, 454, 50),
         };
         RECT {
@@ -807,11 +917,35 @@ mod win32 {
             bottom: (y + h) * dpi / 96,
         }
     }
+    fn registration_needed(s: &State) -> bool {
+        s.pair_error == Some(Error::PendingApproval)
+    }
+    fn pairing(s: &State) -> bool {
+        s.paired != Some(true) || s.replacing
+    }
     fn controls(s: &State) -> Vec<u32> {
-        let mut ids = vec![MENU_SERVER, MENU_PAIR_STATUS, MENU_PAUSE];
-        if s.invite.is_none() && !s.paused {
-            ids.extend([107, 108, 109]);
+        if pairing(s) {
+            let mut ids = vec![MENU_SERVER];
+            if s.replacing && s.paired == Some(true) {
+                ids.push(MENU_BACK);
+            }
+            if s.invite.is_some() {
+                ids.push(MENU_REFRESH);
+            } else if !s.requesting {
+                if !registration_needed(s) {
+                    ids.push(MENU_EXPORT);
+                }
+                if !s.checking {
+                    ids.push(if s.pair_error.is_some() || s.paired.is_none() {
+                        MENU_RETRY
+                    } else {
+                        MENU_REFRESH
+                    });
+                }
+            }
+            return ids;
         }
+        let mut ids = vec![MENU_SERVER, MENU_PAIR_STATUS, MENU_PAUSE];
         if !s.requesting {
             ids.push(MENU_PAIR);
         }
@@ -951,7 +1085,7 @@ mod win32 {
                     SetViewportOrgEx(dc, view.x, view.y, null_mut());
                     render(dc, s, dpi);
                     s.buffer.dirty = false;
-                } else if s.invite.is_some() {
+                } else if pairing(s) && s.invite.is_some() {
                     SetViewportOrgEx(dc, view.x, view.y, null_mut());
                     countdown(dc, s, dpi);
                 }
@@ -979,31 +1113,19 @@ mod win32 {
         }
         Viewport::new(client.right, client.bottom)
     }
-    const SIZES: [i32; 6] = [13, 14, 15, 16, 20, 26];
+    const SIZES: [i32; 6] = [14, 15, 16, 17, 21, 26];
     fn ensure_fonts(s: &mut State, dpi: i32) {
         if s.font_dpi == dpi {
             return;
         }
         drop_fonts(s);
         for (i, font) in s.fonts.iter_mut().enumerate() {
-            *font = unsafe {
-                CreateFontW(
-                    -SIZES[i % 6] * dpi / 96,
-                    0,
-                    0,
-                    0,
-                    if i < 6 { 400 } else { 600 },
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0,
-                    5,
-                    0,
-                    wide("Microsoft YaHei UI").as_ptr(),
-                )
-            };
+            *font = crate::setup::ui_font(
+                if i == 12 { 16 } else { SIZES[i % 6] },
+                (6..12).contains(&i),
+                dpi,
+                i == 12,
+            );
         }
         s.font_dpi = dpi;
     }
@@ -1019,7 +1141,7 @@ mod win32 {
         s.font_dpi = 0;
     }
     const SEA: u32 = rgb(17, 54, 65);
-    const PALE: u32 = rgb(196, 223, 226);
+    const PALE: u32 = rgb(213, 238, 239);
     pub(crate) const MINT: u32 = rgb(99, 234, 207);
     pub(crate) const INK: u32 = rgb(24, 48, 58);
     pub(crate) const TEAL: u32 = rgb(0, 113, 109);
@@ -1051,7 +1173,7 @@ mod win32 {
     }
     fn draw_qr(dc: HDC, dpi: i32, qr: &QrView) {
         unsafe {
-            let side = qr.width * (186 * dpi / 96 / (qr.width + 8));
+            let side = qr.width * (264 * dpi / 96 / (qr.width + 8));
             let mut info: BITMAPINFO = zeroed();
             info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
             info.bmiHeader.biWidth = qr.width;
@@ -1061,8 +1183,8 @@ mod win32 {
             SetStretchBltMode(dc, COLORONCOLOR);
             StretchDIBits(
                 dc,
-                159 * dpi / 96 - side / 2,
-                198 * dpi / 96 - side / 2,
+                184 * dpi / 96 - side / 2,
+                258 * dpi / 96 - side / 2,
                 side,
                 side,
                 0,
@@ -1135,7 +1257,16 @@ mod win32 {
                     );
                 }
                 box_at(x, y, w, h, 11, bg);
-                label(x, y, w, h, 8, fg, text, DT_CENTER);
+                label(
+                    x,
+                    y,
+                    w,
+                    h,
+                    if id == MENU_SERVER { 7 } else { 8 },
+                    fg,
+                    text,
+                    DT_CENTER,
+                );
             };
             let cloud = rgb(241, 246, 247);
             let mist = rgb(222, 246, 241);
@@ -1152,36 +1283,272 @@ mod win32 {
                 DI_NORMAL,
             );
             label(84, 18, 70, 40, 11, INK, "剪桥", DT_LEFT);
-            label(149, 21, 100, 38, 9, MUTED, "ClipBridge", DT_LEFT);
-            button(MENU_SERVER, &s.server.origin(), WHITE, TEAL);
-            let (pair, fg, bg) = match (s.paired, s.pair_checked) {
-                (Some(true), _) => ("已配对", TEAL, mist),
-                (Some(false), _) => ("未配对", MUTED, WHITE),
-                (None, true) => (
-                    if s.pair_error == Some(Error::Upgrade) {
-                        "服务待升级"
-                    } else {
-                        "查询失败"
-                    },
-                    rgb(146, 81, 20),
-                    rgb(255, 239, 214),
-                ),
-                _ => ("检查中", MUTED, WHITE),
+            label(151, 21, 98, 38, 8, MUTED, "ClipBridge", DT_LEFT);
+            let directions = |cx: i32, top: i32| {
+                for (i, (a, b)) in [("电脑复制", "手机接收"), ("手机临传", "电脑粘贴")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let y = top + i as i32 * 40;
+                    label(cx - 114, y, 87, 32, 8, WHITE, a, DT_RIGHT);
+                    label(cx + 27, y, 87, 32, 8, WHITE, b, DT_LEFT);
+                    box_at(cx - 11, y + 15, 22, 2, 1, MINT);
+                    for j in 0..7 {
+                        for dir in [-1, 1] {
+                            box_at(cx + 9 - j, y + 15 + j * dir, 2, 2, 1, MINT);
+                        }
+                    }
+                }
             };
-            box_at(534, 21, 114, 36, 18, bg);
-            box_at(550, 35, 8, 8, 4, fg);
-            label(561, 21, 83, 36, 6, fg, pair, DT_CENTER);
-            if s.focus == MENU_PAIR_STATUS || s.hover == MENU_PAIR_STATUS {
-                let old = SelectObject(dc, GetStockObject(DC_BRUSH));
-                let pen = SelectObject(dc, GetStockObject(DC_PEN));
-                SetDCPenColor(dc, TEAL);
-                SelectObject(dc, GetStockObject(NULL_BRUSH));
-                RoundRect(dc, px(532), px(19), px(650), px(59), px(36), px(36));
-                SelectObject(dc, pen);
-                SelectObject(dc, old);
+            button(MENU_SERVER, &s.server.origin(), WHITE, TEAL);
+            if pairing(s) {
+                let orange = rgb(158, 76, 19);
+                if s.replacing && s.paired == Some(true) {
+                    button(MENU_BACK, "返回同步", WHITE, TEAL);
+                } else {
+                    box_at(650, 21, 146, 36, 18, mist);
+                    label(
+                        650,
+                        21,
+                        146,
+                        36,
+                        7,
+                        TEAL,
+                        if registration_needed(s) {
+                            "等待电脑登记"
+                        } else {
+                            "等待手机配对"
+                        },
+                        DT_CENTER,
+                    );
+                }
+                box_at(24, 80, 320, 384, 20, SEA);
+                box_at(358, 80, 438, 384, 20, WHITE);
+                let step = |i: i32, y: i32, title: &str, detail: &str| {
+                    box_at(394, y, 28, 28, 14, mist);
+                    label(394, y, 28, 28, 7, TEAL, &i.to_string(), DT_CENTER);
+                    label(434, y, 330, 28, 9, INK, title, DT_LEFT);
+                    label(434, y + 31, 336, 25, 1, MUTED, detail, DT_LEFT);
+                };
+                if let Some(invite) = &s.invite {
+                    label(40, 91, 288, 29, 8, PALE, "使用 iPhone 相机扫描", DT_CENTER);
+                    box_at(52, 126, 264, 264, 14, WHITE);
+                    draw_qr(dc, dpi, &invite.qr);
+                    countdown(dc, s, dpi);
+                    label(394, 102, 360, 44, 11, INK, "扫码配对手机", DT_LEFT);
+                    step(
+                        1,
+                        164,
+                        "核对手机上的域名和端口",
+                        "点击上方地址，可查看完整域名和端口。",
+                    );
+                    step(2, 236, "在手机上输入确认码", "");
+                    box_at(434, 271, 164, 44, 10, mist);
+                    label(
+                        434,
+                        271,
+                        164,
+                        44,
+                        11,
+                        TEAL,
+                        &format!("{}  {}", &invite.pin[..3], &invite.pin[3..]),
+                        DT_CENTER,
+                    );
+                    step(
+                        3,
+                        326,
+                        "保存 iphone.access",
+                        "在快捷指令中选择这份授权文件。",
+                    );
+                    label(394, 390, 190, 46, 1, MUTED, "正在等待手机确认…", DT_LEFT);
+                    button(MENU_REFRESH, "刷新二维码", mist, TEAL);
+                } else {
+                    let busy = s.requesting || (s.checking && !registration_needed(s));
+                    let (title, summary) = if s.requesting {
+                        ("正在生成二维码", "正在向服务器申请限时邀请。")
+                    } else if s.checking && !registration_needed(s) {
+                        ("正在检查连接", "正在确认这台电脑的登记状态。")
+                    } else {
+                        match s.pair_error {
+                            Some(error) => (
+                                match error {
+                                    Error::PendingApproval => "等待服务器确认",
+                                    Error::Auth => "请检查电脑登记",
+                                    Error::Upgrade => "请更新服务器",
+                                    Error::Limited => "请求过于频繁",
+                                    Error::Invalid => "服务响应异常",
+                                    _ => "暂时无法连接",
+                                },
+                                clipbridge::desktop::pair_error(error),
+                            ),
+                            None if !s.pair_feedback.is_empty() => (
+                                s.pair_feedback.as_str(),
+                                "请生成新的二维码，再用 iPhone 相机扫描。",
+                            ),
+                            _ => ("连接你的手机", "生成二维码后，使用 iPhone 相机扫描。"),
+                        }
+                    };
+                    label(52, 111, 264, 30, 7, MINT, "跨设备剪贴板", DT_LEFT);
+                    label(52, 143, 264, 50, 11, WHITE, "连接 iPhone", DT_LEFT);
+                    box_at(66, 238, 76, 50, 7, PALE);
+                    box_at(70, 242, 68, 42, 4, SEA);
+                    box_at(96, 288, 16, 9, 0, PALE);
+                    box_at(85, 297, 38, 4, 2, PALE);
+                    box_at(264, 231, 35, 68, 7, PALE);
+                    box_at(268, 235, 27, 60, 4, SEA);
+                    box_at(276, 288, 11, 3, 1, PALE);
+                    for x in [155, 168, 221, 234, 247] {
+                        box_at(x, 262, 5, 5, 3, MINT);
+                    }
+                    DrawIconEx(
+                        dc,
+                        px(178),
+                        px(244),
+                        app_icon(GetModuleHandleW(null()), px(40)),
+                        px(40),
+                        px(40),
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                    directions(184, 351);
+                    label(394, 110, 380, 44, 11, INK, title, DT_LEFT);
+                    label(
+                        394,
+                        160,
+                        382,
+                        28,
+                        1,
+                        if registration_needed(s) {
+                            TEAL
+                        } else if busy || s.pair_error.is_none() {
+                            MUTED
+                        } else {
+                            orange
+                        },
+                        summary,
+                        DT_LEFT,
+                    );
+                    if registration_needed(s) {
+                        let id = &s.fingerprint[5..17];
+                        box_at(394, 211, 366, 103, 15, mist);
+                        label(416, 222, 320, 26, 1, TEAL, "本机编号", DT_LEFT);
+                        label(
+                            416,
+                            251,
+                            320,
+                            46,
+                            11,
+                            INK,
+                            &format!("{}  {}  {}", &id[..4], &id[4..8], &id[8..]),
+                            DT_LEFT,
+                        );
+                        label(
+                            394,
+                            332,
+                            375,
+                            32,
+                            2,
+                            INK,
+                            "确认后会自动显示手机配对二维码。",
+                            DT_LEFT,
+                        );
+                    } else if matches!(s.pair_error, Some(Error::Auth | Error::Offline)) {
+                        step(
+                            1,
+                            214,
+                            "核对服务器地址",
+                            "点击上方地址检查域名、端口和 HTTPS 连接。",
+                        );
+                        step(
+                            2,
+                            292,
+                            "检查登记服务",
+                            "请管理员启动新版服务，旧版可手动导出指纹。",
+                        );
+                    } else {
+                        step(
+                            1,
+                            214,
+                            "在电脑上获取二维码",
+                            "电脑通过服务器验证后才能生成邀请。",
+                        );
+                        step(
+                            2,
+                            292,
+                            "用 iPhone 扫码",
+                            "输入电脑上的确认码，保存手机授权文件。",
+                        );
+                    }
+                    if registration_needed(s) {
+                        box_at(395, 410, 8, 8, 4, TEAL);
+                        label(414, 390, 173, 46, 1, MUTED, "正在自动检查", DT_LEFT);
+                    } else if !s.requesting {
+                        button(MENU_EXPORT, "导出本机指纹", mist, TEAL);
+                    }
+                    if !busy {
+                        if s.pair_error.is_some() || s.paired.is_none() {
+                            button(
+                                MENU_RETRY,
+                                if s.checking {
+                                    "检查中…"
+                                } else {
+                                    if registration_needed(s) {
+                                        "立即检查"
+                                    } else {
+                                        "重新连接"
+                                    }
+                                },
+                                mist,
+                                TEAL,
+                            );
+                        } else {
+                            button(MENU_REFRESH, "生成二维码", TEAL, WHITE);
+                        }
+                    }
+                }
+                let note = if s.revoke_failed {
+                    "未确认撤销，旧手机可能仍可访问。同步已暂停，请检查连接后重试撤销。"
+                } else if registration_needed(s) {
+                    "有专属地址？点击顶部服务器地址，选择「粘贴专属地址」即可连接。"
+                } else if s.invite.is_some() && s.pair_error.is_some() {
+                    "暂时无法确认配对状态，正在重试…"
+                } else if s.replacing {
+                    "新手机配对成功后，原手机的授权将失效。"
+                } else {
+                    "配对前不会同步剪贴板。点击上方地址可修改服务器设置。"
+                };
+                label(28, 474, 764, 32, 1, MUTED, note, DT_LEFT);
+                return;
             }
-            let pair_detail = s.pair_error.map(pair_error).unwrap_or(&s.pair_feedback);
-            label(308, 59, 488, 20, 0, fg, pair_detail, DT_RIGHT);
+            button(
+                MENU_PAIR_STATUS,
+                if s.checking {
+                    "确认中…"
+                } else {
+                    "已配对"
+                },
+                mist,
+                TEAL,
+            );
+            label(
+                308,
+                59,
+                488,
+                20,
+                0,
+                if s.revoke_failed {
+                    rgb(158, 76, 19)
+                } else {
+                    TEAL
+                },
+                if s.revoke_failed {
+                    "撤销未确认，旧手机可能仍可访问。请重试撤销。"
+                } else {
+                    &s.pair_feedback
+                },
+                DT_RIGHT,
+            );
             button(
                 MENU_PAUSE,
                 if s.paused {
@@ -1195,19 +1562,8 @@ mod win32 {
 
             box_at(24, 80, 270, 378, 20, SEA);
             let dim = rgb(43, 81, 92);
-            if let Some(invite) = &s.invite {
-                box_at(66, 105, 186, 186, 14, WHITE);
-                if let Some(qr) = &invite.qr {
-                    draw_qr(dc, dpi, qr);
-                } else {
-                    label(66, 105, 186, 186, 2, INK, "二维码生成失败", DT_CENTER);
-                }
-                label(35, 297, 248, 24, 0, PALE, "请核对上方服务器地址", DT_CENTER);
-                label(35, 324, 132, 28, 1, WHITE, "在手机输入", DT_RIGHT);
-                label(176, 322, 110, 32, 10, MINT, &invite.pin, DT_LEFT);
-                countdown(dc, s, dpi);
-            } else {
-                label(46, 104, 226, 26, 7, PALE, "跨设备剪贴板", DT_LEFT);
+            {
+                label(46, 104, 226, 26, 7, MINT, "跨设备剪贴板", DT_LEFT);
                 label(
                     46,
                     135,
@@ -1248,9 +1604,7 @@ mod win32 {
                     label(40, 265, 238, 36, 2, PALE, "暂停期间不记录新内容", DT_CENTER);
                     label(40, 305, 238, 36, 2, PALE, "仍可复制本机历史", DT_CENTER);
                 } else {
-                    button(107, "双向交换", MINT, SEA);
-                    button(108, "仅发送", dim, WHITE);
-                    button(109, "仅接收", dim, WHITE);
+                    directions(159, 267);
                 }
             }
             button(
@@ -1258,7 +1612,7 @@ mod win32 {
                 if s.requesting {
                     "正在获取二维码…"
                 } else if s.invite.is_some() {
-                    "刷新二维码"
+                    "查看配对二维码"
                 } else if s.paired == Some(true) {
                     "重新配对手机"
                 } else {
@@ -1344,7 +1698,7 @@ mod win32 {
                     .take(80)
                     .map(|c| if c.is_whitespace() { ' ' } else { c })
                     .collect();
-                label(373, y, 340, 50, 2, INK, &preview, DT_LEFT);
+                label(373, y, 340, 50, 12, INK, &preview, DT_LEFT);
                 label(718, y, 46, 50, 7, TEAL, "复制", DT_RIGHT);
             }
             if s.history.len() > VISIBLE {
@@ -1442,19 +1796,35 @@ mod win32 {
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(&path, fingerprint.as_bytes())
         })();
-        match result {
-            Ok(()) => message_box(
-                hwnd,
-                &format!("本机指纹已导出到\n{}", path.display()),
-                "剪桥",
-                MB_OK | MB_ICONINFORMATION,
-            ),
-            Err(_) => message_box(hwnd, "写入指纹文件失败。", "剪桥", MB_OK | MB_ICONWARNING),
-        };
-    }
-
-    fn message_box(hwnd: HWND, body: &str, title: &str, style: u32) -> i32 {
-        unsafe { MessageBoxW(hwnd, wide(body).as_ptr(), wide(title).as_ptr(), style) }
+        if result.is_err() {
+            crate::prompt::info(hwnd, "无法导出指纹", "请检查本机用户目录的写入权限。");
+        } else if crate::prompt::ask(
+            hwnd,
+            "本机指纹已导出",
+            &path.display().to_string(),
+            &[(
+                "只需要 windows.id",
+                "将它放到服务端登记目录。不要发送设备身份文件。",
+            )],
+            "打开文件夹",
+            "完成",
+        ) {
+            let dir = wide(&path.parent().unwrap().to_string_lossy());
+            if unsafe {
+                ShellExecuteW(
+                    hwnd,
+                    wide("open").as_ptr(),
+                    dir.as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                )
+            } as isize
+                <= 32
+            {
+                crate::prompt::info(hwnd, "请手动打开文件夹", &path.display().to_string());
+            }
+        }
     }
 
     fn wide(text: &str) -> Vec<u16> {

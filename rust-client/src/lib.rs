@@ -7,16 +7,21 @@ pub fn fingerprint(credential: &str) -> String {
     format!("cbw1-{:x}", Sha256::digest(credential.as_bytes()))
 }
 
+pub const MAX_UPLOAD_BYTES: usize = 1024 * 1024;
+
 pub fn short(s: &str) -> bool {
-    !s.is_empty() && !s.contains('\0') && s.chars().count() <= 1000
+    !s.is_empty() && !s.contains('\0') && s.len() <= MAX_UPLOAD_BYTES
 }
 
 pub fn changed_while_paused(before: u32, after: u32) -> bool {
     before == 0 || after == 0 || before != after
 }
 
-// Positive grammar: short prose words and CJK, not arbitrary printable strings.
-// Mixed-case opaque strings, numbers, URLs and code require manual intent.
+// The local history keeps its conservative display policy independently of transfer.
+pub fn safe_local_text(text: &str, credential: &str) -> bool {
+    short(text) && !text.contains(credential) && !text.contains("#cb-connect=")
+}
+
 pub fn ordinary(s: &str) -> bool {
     if !short(s) || s.contains('.') || [12, 15, 18, 21, 24].contains(&s.split_whitespace().count())
     {
@@ -111,6 +116,7 @@ use zeroize::Zeroizing;
 pub enum Error {
     Offline,
     Auth,
+    PendingApproval,
     Limited,
     Upgrade,
     Invalid,
@@ -132,6 +138,7 @@ impl Error {
     pub fn message(self) -> &'static str {
         match self {
             Self::Offline => "网络或证书异常，正在重连",
+            Self::PendingApproval => "正在等待管理员确认电脑编号",
             Self::Auth => "授权失效，请核对电脑指纹登记",
             Self::Limited => "服务限流，一分钟后重试",
             Self::Upgrade => "需升级常驻服务端，自动同步不可用",
@@ -148,6 +155,9 @@ pub trait Transport {
     fn request(&self, route: &str, body: &[u8]) -> Result<Vec<u8>, Error>;
     fn post<T: DeserializeOwned>(&self, route: &str, body: Value) -> Result<T, Error> {
         let encoded = Zeroizing::new(serde_json::to_vec(&body).map_err(|_| Error::Invalid)?);
+        if encoded.len() > MAX_UPLOAD_BYTES {
+            return Err(Error::Blocked);
+        }
         let result = Zeroizing::new(self.request(route, &encoded)?);
         serde_json::from_slice(&result).map_err(|_| Error::Invalid)
     }
@@ -251,7 +261,7 @@ impl Upload {
     ) -> Result<bool, Error> {
         self.valid(b, &paused)?;
         let before = Zeroizing::new(b.read(self.seq)?);
-        if !short(&before) || (self.auto && !ordinary(&before)) {
+        if !short(&before) {
             return Err(Error::Blocked);
         }
         if self.epoch.is_none() {
@@ -380,6 +390,23 @@ mod tests {
         Mock(f)
     }
     #[test]
+    fn oversized_json_never_reaches_transport() {
+        let api = mock(|_, _| panic!("oversized request reached the network"));
+        for text in ["a".repeat(MAX_UPLOAD_BYTES), "\n".repeat(MAX_UPLOAD_BYTES / 2)] {
+            assert!(short(&text));
+            let result: Result<Value, Error> = api.post("v3/send", json!({"text": text}));
+            assert_eq!(result, Err(Error::Blocked));
+            assert!(!Error::Blocked.retry());
+        }
+    }
+    #[test]
+    fn local_authorization_is_never_sent() {
+        let key = "a".repeat(64);
+        assert!(!safe_local_text(&key, &key));
+        assert!(!safe_local_text(&format!("before {key} after"), &key));
+        assert!(safe_local_text(&"b".repeat(64), &key));
+    }
+    #[test]
     fn conservative_prose() {
         assert!(!ordinary("internal.example.com"));
         assert!(!ordinary(&"云 ".repeat(12)));
@@ -408,7 +435,8 @@ mod tests {
             assert!(!ordinary(s))
         }
         assert!(short(&"🌉".repeat(1000)));
-        assert!(!short(&"🌉".repeat(1001)));
+        assert!(short(&"🌉".repeat(24000)));
+        assert!(!short(&"a".repeat(MAX_UPLOAD_BYTES + 1)));
     }
     #[test]
     fn resume_requires_stable_revision() {
@@ -425,13 +453,28 @@ mod tests {
         upload.started -= Duration::from_secs(300);
         assert_eq!(upload.send(&b, &api, || false), Err(Error::Changed));
         let blocked = TestBoard {
-            text: "123456",
+            text: "invalid\0text",
             ..board()
         };
         assert_eq!(
             Upload::new(8, true, None).send(&blocked, &api, || false),
             Err(Error::Blocked)
         );
+    }
+    #[test]
+    fn automatic_upload_includes_numbers_links_and_code() {
+        for text in ["123456", "https://example.org", "let value = 1;", "hello"] {
+            let b = TestBoard { text, ..board() };
+            let api = mock(|path, body| match path {
+                "v3/ready" => Ok(json!({"session":"b".repeat(32)})),
+                "v3/send" => {
+                    assert_eq!(body["text"], text);
+                    Ok(json!({"published": true}))
+                }
+                _ => panic!("unexpected route"),
+            });
+            assert_eq!(Upload::new(8, true, Some(state().epoch)).send(&b, &api, || false), Ok(true));
+        }
     }
     #[test]
     fn changed_during_preflight() {
@@ -554,7 +597,7 @@ mod tests {
     #[test]
     fn copy_blocked_probe_then_delayed_wait_preserves_the_new_local_copy() {
         let b = TestBoard {
-            text: "Hello world.",
+            text: "invalid\0text",
             ..board()
         };
         let old_phone = state();

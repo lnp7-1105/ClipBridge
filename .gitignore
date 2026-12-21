@@ -18,4 +18,6 @@ __pycache__/
 /*.tar.gz
 /*.shortcut
 /windows.id
+/connection.txt
+/connection.txt.*
 /shortcuts/dist/*.shortcut
