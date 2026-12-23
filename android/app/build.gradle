@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+
+if (gradle.gradleVersion != '8.11.1' || JavaVersion.current() != JavaVersion.VERSION_17) {
+    throw new GradleException('Use Gradle 8.11.1 and JDK 17.')
+}
+
+android {
+    namespace 'io.clipbridge.cbm1'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.clipbridge.cbm1'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1-lab'
+    }
+
+    buildTypes {
+        debug {
+            signingConfig null
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

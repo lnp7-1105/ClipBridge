@@ -1,0 +1,17 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:v3": "node build-v3.mjs && python3 workflow_v3.py",
+    "build:v4": "python3 workflow_v4.py",
+    "build:v5": "python3 workflow_v5.py",
+    "build:v6": "python3 workflow_v6.py",
+    "test": "node build.mjs && npm run build:v3 && npm run build:v4 && npm run build:v5 && npm run build:v6 && node --test interop.test.mjs memory.test.mjs v3.test.mjs v4.test.mjs v5.test.mjs v6.test.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
+    "esbuild": "0.28.2"
+  }
+}
