@@ -2,7 +2,7 @@
 
 通过自建的 HTTPS 服务，在 Windows 和 iPhone 之间交换文本。两台设备可以使用不同网络。Windows 启用自动同步后，在电脑复制一段文字，运行 iPhone 上的「剪桥临传」即可接收。反过来，在手机复制文字并运行同一条快捷指令，电脑就能收到。
 
-> [Android 0.1 测试版下载与说明](https://github.com/lnp7-1105/ClipBridge/releases/tag/android-v0.1-lab) · 支持 Android 8.0 及以上。本轮仅测试安装、启动和界面。多设备中转尚未部署，暂不支持与 1.0 服务或现有电脑配对。
+> Android 0.1 测试版已开放 Android 与 Windows 的 CBM1 双设备配对测试。请先在已更新的 Windows 客户端点击“添加手机”，再在 Android 输入 Windows 显示的 HTTPS 中转地址和六位码，并按 Windows 提示确认配对。保留前导零。首次请只做配对，确认成功后再用合成的非敏感文本测试交换。不要重新配对或更改现有 iPhone。
 
 ## 下载与安装
 
