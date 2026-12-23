@@ -1,5 +1,9 @@
 # 剪桥更新日志
 
+## Android 0.1 实验版 · 2026-12-23
+
+[Android 0.1 测试版下载与说明](https://github.com/lnp7-1105/ClipBridge/releases/tag/android-v0.1-lab) · 支持 Android 8.0 及以上。本轮仅测试安装、启动和界面。多设备中转尚未部署，暂不支持与 1.0 服务或现有电脑配对。
+
 ## 1.0 最终版 · 2026-12-21
 
 [下载正式版](https://github.com/lnp7-1105/ClipBridge/releases/latest) · [安装指南](SELFHOST.md) · [源码标签 v1.0.0](https://github.com/lnp7-1105/ClipBridge/tree/v1.0.0)
