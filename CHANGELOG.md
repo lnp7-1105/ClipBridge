@@ -1,8 +1,14 @@
 # 剪桥更新日志
 
-## Android 0.1 实验版 · 2026-12-23
+## Android 0.1 CBM1 配对公测 · 2026-12-23
 
-[Android 0.1 测试版下载与说明](https://github.com/lnp7-1105/ClipBridge/releases/tag/android-v0.1-lab) · 支持 Android 8.0 及以上。本轮仅测试安装、启动和界面。多设备中转尚未部署，暂不支持与 1.0 服务或现有电脑配对。
+[Android APK 与发布说明](https://github.com/lnp7-1105/ClipBridge/releases/tag/android-v0.1-lab) · [配对和测试步骤](https://github.com/lnp7-1105/ClipBridge/blob/lab/android/android/README.md)
+
+- **多设备中转**　VPS 已部署 CBM1 新增槽。新增 Windows↔Android 槽与旧 iPhone 配对、历史隔离，保留正在使用的 iPhone 环境。
+- **Windows**　已更新本机客户端并连通中转。添加手机后，按 Windows 显示的 HTTPS 地址和六位码在 Android 发起配对。
+- **Android**　0.1 APK 可下载，最低支持 Android 8.0。首次测试先只配对，确认成功后再用合成的非敏感文本交换。
+- **公测下载边界**　当前 GitHub Release 只包含 Android APK，没有公开 Windows CBM1 安装包。需要已更新且显示“添加手机”的 Windows 构建，普通 1.0 Windows 下载版不支持此配对。
+- **尚未验证**　Android 真机配对、双向交换和历史回取仍待公测。配对流程之外，Windows 与 Android 的剪贴板交换尚未完成真机联调。
 
 ## 1.0 最终版 · 2026-12-21
 

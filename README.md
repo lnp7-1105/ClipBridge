@@ -2,7 +2,22 @@
 
 通过自建的 HTTPS 服务，在 Windows 和 iPhone 之间交换文本。两台设备可以使用不同网络。Windows 启用自动同步后，在电脑复制一段文字，运行 iPhone 上的「剪桥临传」即可接收。反过来，在手机复制文字并运行同一条快捷指令，电脑就能收到。
 
-> Android 0.1 测试版已开放 Android 与 Windows 的 CBM1 双设备配对测试。请先在已更新的 Windows 客户端点击“添加手机”，再在 Android 输入 Windows 显示的 HTTPS 中转地址和六位码，并按 Windows 提示确认配对。保留前导零。首次请只做配对，确认成功后再用合成的非敏感文本测试交换。不要重新配对或更改现有 iPhone。
+## Android 0.1 配对公测
+
+Android 端已提供 CBM1 多设备实验版，可与 Windows 新增的手机配对槽配对。Android 使用独立槽位，既有 iPhone 配对和历史保持原样。
+
+**[下载 Android 0.1 APK](https://github.com/lnp7-1105/ClipBridge/releases/download/android-v0.1-lab/ClipBridge-Android-0.1-lab.apk)** · [完整测试说明](https://github.com/lnp7-1105/ClipBridge/blob/lab/android/android/README.md) · [版本发布页](https://github.com/lnp7-1105/ClipBridge/releases/tag/android-v0.1-lab)
+
+| 项目 | 说明 |
+| --- | --- |
+| Android 版本 | Android 8.0 及以上 |
+| 配对顺序 | Windows 点“添加手机” → Android 输入 HTTPS 地址和六位码 → 按 Windows 提示确认 |
+| 首轮测试 | 先确认配对，再用合成的非敏感文本测试交换 |
+| 剪贴板 | 交换和写入需在 Android 应用前台手动触发 |
+
+**Windows 端前置条件**　必须使用带“添加手机”功能的 CBM1 测试构建。当前 Release 只提供 Android APK，没有公开 Windows 安装包；普通 Windows 1.0 下载版不能完成此配对。测试者若暂时没有新版 Windows 客户端，可以先验证 APK 的安装和启动界面。
+
+请勿在测试时重新配对 iPhone 或更换其授权。测试细节、权限边界和已知限制见[Android 测试说明](https://github.com/lnp7-1105/ClipBridge/blob/lab/android/android/README.md)。
 
 ## 下载与安装
 
